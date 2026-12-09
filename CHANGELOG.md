@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.250.0 (2026-12-09)
+
+### New and improved
+
+- With another assistant thinking for Pulse, the + on the Pulse screen, a chat's @pulse, Remind me and Report now work again: that assistant takes them. It also follows your Pulse settings (Gentle, Balanced or Eager, the look and brief times, quiet days, vacation, night, busy, private reminders and what you want from Pulse), and things you said for a place or a kind of shop are watched as before.
+
 ## 0.249.0 (2026-12-09)
 
 ### New and improved

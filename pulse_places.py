@@ -396,8 +396,8 @@ def arrived(pulse_store: Any, moments: Any, now: float) -> bool:
     """The location store took arrivals or departures (``moments``, its
     ingest's): kept for Pulse's next tick while Pulse and Where you are are
     on. True when any was new, so the caller wakes Pulse."""
-    if not pulse_brain.thinks(pulse_store) or not on(pulse_store):
-        return False
+    if not pulse_brain.on_screen(pulse_store) or not on(pulse_store):
+        return False  # kept for Pulse's brain, or for the one thinking for it (pulse_brain.take_moments)
     usable = [moment for moment in moments if isinstance(moment, dict) and moment.get("on") in ("arrive", "leave")]
     if not usable:
         return False

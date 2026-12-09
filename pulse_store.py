@@ -1421,7 +1421,7 @@ class PulseStore:
                "calendar": "", "explicit": 1, "message_id": 0, "recorded_at": now, "valid_from": item["mentioned_at"],
                **item}
         moves = ("kind", "text", "evidence", "due", "due_at", "mentioned_at", "every_year", "occasion", "profile",
-                 "chat_id")
+                 "chat_id", "place_words", "place_on")
         with _lock, self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -1441,6 +1441,31 @@ class PulseStore:
                 conn.execute("ROLLBACK")
                 raise
         return item_id, True
+
+    def unowned_asks(self, since: float, limit: int) -> list[dict]:
+        """What the user asked Pulse to bring up (the + on the Pulse screen, a
+        chat's @pulse or Remind me) that no external brain has taken yet,
+        still open, asked at ``since`` or later, oldest first."""
+        with self._connect() as conn:
+            return [dict(row) for row in conn.execute(
+                "SELECT * FROM items WHERE asked!='' AND brain_ref='' AND status='open' AND superseded_at IS NULL "
+                "AND recorded_at>=? ORDER BY recorded_at, id LIMIT ?", (since, limit))]
+
+    def adopt_item(self, item_id: int, ref: str) -> bool:
+        """An external brain takes an open item as ``ref``: it's the brain's to
+        keep from now on, and Pulse's own check on it stops."""
+        with _lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                taken = conn.execute("UPDATE items SET brain_ref=? WHERE id=? AND brain_ref='' AND status='open' "
+                                     "AND superseded_at IS NULL", (ref, item_id)).rowcount
+                if taken:
+                    conn.execute("DELETE FROM followups WHERE item_id=?", (item_id,))
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+        return bool(taken)
 
     def close_brain_item(self, ref: str, *, status: str, closed_by: str, now: float) -> bool:
         with _lock, self._connect() as conn:

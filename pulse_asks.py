@@ -148,9 +148,11 @@ def add(pulse_store: Any, home: Path, *, what: Any, when: Any = None, source: st
         raise Refused("invalid", field="what")
     if not pulse_store.get("enabled"):
         raise Refused("pulse_off")
-    if not pulse_brain.thinks(pulse_store):
-        raise Refused("brain_external")  # another brain thinks for Pulse: it keeps no reminders (pulse_brain)
-    if not pulse_store.get("memory") or not pulse_store.get("followups"):
+    # With another brain thinking for Pulse (pulse_brain), the ask is kept the
+    # same way and handed to that brain (pulse_brain.asks, adopt), which brings
+    # it up: Pulse's follow-ups don't run, so only memory has to be on.
+    thinks = pulse_brain.thinks(pulse_store)
+    if not pulse_store.get("memory") or (thinks and not pulse_store.get("followups")):
         raise Refused("reminders_off")
     now = time.time() if now is None else now
     zone = pulse.report_zone(pulse_store, home, now) if zone is None else zone

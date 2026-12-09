@@ -73,6 +73,13 @@ EVIDENCE_LIMIT = 1000
 _DUE = re.compile(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$")
 _YEARLY = re.compile(r"^(\d{4}-)?\d{2}-\d{2}$")
 OCCASIONS = ("", "birthday", "anniversary", "other")
+# What may be kept for a place (pulse_followup.PLACE_KINDS), and its words' length.
+PLACE_KINDS = ("commitment", "promise")
+PLACE_LIMIT = 80
+# Pulse's levels (pulse_learning.NUDGES): reminders a day each allows.
+NUDGE_REMINDERS = {"gentle": 1, "balanced": 3, "eager": 6}
+# Time Sensitive pushes a day (pulse_push.TIME_SENSITIVE_DAILY).
+TIME_SENSITIVE_DAILY = 3
 
 
 class BrainError(ValueError):
@@ -88,6 +95,12 @@ class BrainError(ValueError):
 def mode(pulse_store: Any) -> str:
     value = pulse_store.get(SETTING)
     return value if value in MODES else PULSE
+
+
+def on_screen(pulse_store: Any) -> bool:
+    """Whether Pulse is on, whoever thinks for it: what the phone shares for
+    Pulse (where the user is, the shops it walks past) is kept either way."""
+    return bool(pulse_store.get("enabled"))
 
 
 def thinks(pulse_store: Any) -> bool:
@@ -293,7 +306,7 @@ def _memory_row(pulse_store: Any, item: Any, now: float) -> dict[str, Any]:
     if not isinstance(item, dict):
         raise BrainError("invalid", "item")
     known = {"ref", "kind", "text", "evidence", "due", "due_at", "mentioned_at", "every_year", "occasion",
-             "profile", "chat_id"}
+             "profile", "chat_id", "place"}
     for field in item:
         if field not in known:
             raise BrainError("invalid", str(field)[:64])
@@ -314,13 +327,33 @@ def _memory_row(pulse_store: Any, item: Any, now: float) -> dict[str, Any]:
     if occasion not in OCCASIONS or (occasion and not every_year):
         raise BrainError("invalid", "occasion")
     mentioned = _number(item, "mentioned_at")
+    place_words, place_on = _place(item.get("place"), kind)
     return {"brain_ref": _ref(item.get("ref")), "kind": kind, "text": text,
+            "place_words": place_words, "place_on": place_on,
             "evidence": _text(item, "evidence", EVIDENCE_LIMIT) or text, "due": due, "due_at": due_at,
             "mentioned_at": now if mentioned is None else min(mentioned, now),
             "every_year": every_year, "occasion": occasion,
             "profile": _text(item, "profile", 100),
             # The chat it came from, for the memory list's link; Pulse's screen chat otherwise.
             "chat_id": _text(item, "chat_id", SUBJECT_LIMIT) or (pulse_store.get("home_session_key") or "")}
+
+
+def _place(value: Any, kind: str) -> tuple[str, str]:
+    """A commitment or promise said for a place: {"words": a saved place's
+    name or a kind of shop ("Costco", "a pharmacy"), "on": "arrive" (the
+    default) or "leave"}. The phone then watches for it (pulse_spots: a
+    shop by its words, a saved place by its name) and the arrival comes to
+    the brain (``take_moments``). ("", "") for none."""
+    if value is None:
+        return "", ""
+    if not isinstance(value, dict) or kind not in PLACE_KINDS or set(value) - {"words", "on"}:
+        raise BrainError("invalid", "place")
+    words = value.get("words")
+    on = value.get("on", "arrive")
+    if not isinstance(words, str) or not words.strip() or len(words) > PLACE_LIMIT \
+            or any(ord(ch) < 32 for ch in words) or on not in ("arrive", "leave"):
+        raise BrainError("invalid", "place")
+    return words.strip(), on
 
 
 def remember(pulse_store: Any, item: Any, now: Optional[float] = None) -> dict[str, Any]:
@@ -388,3 +421,224 @@ def memory_feedback(pulse_store: Any, since: float = 0.0, limit: int = 200) -> l
     return [{"id": row["id"], "ref": row["brain_ref"], "status": row["status"], "closed_by": row["closed_by"],
              "closed_at": row["closed_at"]}
             for row in pulse_store.brain_items_closed(float(since), max(1, min(int(limit), 1000)))]
+
+
+# The user's Pulse settings, for the brain to honor --------------------------
+
+def settings(pulse_store: Any, home: Any = None, now: Optional[float] = None) -> dict[str, Any]:
+    """Everything the user set in Settings > Pulse that says how Pulse should
+    speak up, as the external brain is to honor it (Pulse's own brain reads
+    the same settings):
+
+    - ``nudge`` (gentle, balanced, eager) and ``reminders_per_day`` it allows;
+    - ``look_times`` ("HH:MM", when Pulse looks through the chats: the times a
+      brain brings what it found), ``brief_time``, ``time_zone`` (IANA name);
+    - ``quiet_days`` (0 = Monday), ``quiet_until`` (vacation's end, epoch
+      seconds or None), ``night`` (["HH:MM", "HH:MM"] or None);
+    - ``private_pushes`` (a push about a birthday, a gift, health or money
+      says only "Pulse has something for you"), ``time_sensitive_daily``;
+    - ``note`` (What you want from Pulse: what to always bring up or leave
+      out, before the brain's own rules);
+    - ``profiles`` ("all" or the ones to read) and ``excluded_profiles``;
+    - ``memory``, ``inbox_deadlines``, ``look_first``, ``look_ahead``,
+      ``followups``, ``where``, ``spots``: what Pulse may read and do.
+    """
+    from . import pulse, pulse_ahead, pulse_hours, pulse_memory, pulse_places, pulse_push, pulse_quiet, pulse_spots
+
+    now = time.time() if now is None else now
+    zone_name = ""
+    try:
+        from pathlib import Path
+
+        zone = pulse.report_zone(pulse_store, Path(home) if home is not None else Path("."), now)
+        zone_name = str(getattr(zone, "key", "") or pulse_store.get("time_zone") or "")
+    except Exception:  # noqa: BLE001 — the brain uses its own zone
+        zone_name = str(pulse_store.get("time_zone") or "")
+    nudge = pulse_store.get("nudge") if pulse_store.get("nudge") in NUDGE_REMINDERS else "balanced"
+    times = pulse_store.get("report_time") or ""
+    profiles = pulse_store.get("report_profiles")
+    return {
+        "nudge": nudge, "reminders_per_day": NUDGE_REMINDERS[nudge],
+        "look_times": [t.strip() for t in str(times).split(",") if t.strip()] if pulse_store.get("daily_report") else [],
+        "brief_time": str(pulse_store.get("brief_time") or ""),
+        "time_zone": zone_name,
+        "quiet_days": list(pulse_quiet.days(pulse_store)),
+        "quiet_until": pulse_quiet.until(pulse_store),
+        "night": pulse_hours.night_text(pulse_store) or None,
+        "private_pushes": pulse_push.hides_private(pulse_store),
+        "time_sensitive_daily": TIME_SENSITIVE_DAILY,
+        "note": str(pulse_store.get("note") or ""),
+        "profiles": profiles if profiles else "all",
+        "excluded_profiles": list(pulse_store.get("report_excluded") or []),
+        # The same readers as GET /pulse, so each setting's default is the app's.
+        "memory": bool(pulse_store.get("memory")),
+        "followups": bool(pulse_store.get("followups")),
+        "inbox_deadlines": pulse_memory.inbox_on(pulse_store),
+        "look_first": pulse.looks_first(pulse_store),
+        "look_ahead": pulse_ahead.enabled(pulse_store),
+        "where": pulse_places.on(pulse_store),
+        "spots": pulse_spots.on(pulse_store),
+    }
+
+
+def hold(pulse_store: Any, home: Any = None, now: Optional[float] = None) -> dict[str, Any]:
+    """Whether a push from the brain should wait now, as Pulse's own would:
+    {"why": "", "until": None} when it may go. Otherwise ``why`` is
+    "vacation" or "quiet_day" (nothing on its own: put it on the screen,
+    no push), "night" (wait for the morning brief unless it can't wait),
+    or "event", "driving", "focus" (the user is busy: send it quietly, or
+    wait until ``until`` when that's known)."""
+    from pathlib import Path
+    from . import pulse, pulse_hours, pulse_quiet
+
+    now = time.time() if now is None else now
+    where = Path(home) if home is not None else None
+    zone = pulse.report_zone(pulse_store, where or Path("."), now)
+    quiet = pulse_quiet.why(pulse_store, zone, now)
+    if quiet:
+        return {"why": "vacation" if quiet == pulse_quiet.UNTIL else "quiet_day",
+                "until": pulse_quiet.ends_at(pulse_store, zone, now)}
+    if pulse_hours.is_night(pulse_store, zone, now):
+        bounds = pulse_hours.night(pulse_store)
+        ends = next((edge for edge in pulse_hours._edges(bounds, zone, now)
+                     if pulse_hours.part(bounds, zone, edge) != pulse_hours.NIGHT), None) if bounds else None
+        return {"why": "night", "until": ends}
+    busy = pulse_hours.busy(where, now)
+    if busy is not None:
+        return {"why": busy[0], "until": busy[1]}
+    return {"why": "", "until": None}
+
+
+def time_sensitive(pulse_store: Any, home: Any = None, now: Optional[float] = None) -> bool:
+    """Whether the brain's push may go Time Sensitive now: True, counted,
+    while today (the user's day) has room in the TIME_SENSITIVE_DAILY that
+    Pulse's own pushes count in too; False past it (send it as an ordinary
+    push)."""
+    from pathlib import Path
+    from . import pulse, pulse_push
+
+    _need_external(pulse_store)
+    now = time.time() if now is None else now
+    zone = pulse.report_zone(pulse_store, Path(home) if home is not None else Path("."), now)
+    return pulse_push._time_sensitive(pulse_store, zone, now) == pulse_push.TIME_SENSITIVE
+
+
+REQUESTS = (("report", "report_requested"), ("look", "memory_requested"), ("look_ahead", "ahead_requested"),
+            ("followups", "followups_now_requested"), ("probe", "probe_requested"))
+
+
+def take_requests(pulse_store: Any) -> list[str]:
+    """What the user asked for since the brain last looked, each once:
+    "report" (Report now on the Pulse screen, `pulse report now`), "look"
+    (`pulse memory now`: look through the chats now), "look_ahead" (`pulse
+    ahead now`), "followups" (`pulse followups now`), "probe" (`pulse probe`)."""
+    _need_external(pulse_store)
+    return [name for name, key in REQUESTS if pulse_store.take_request(key)]
+
+
+def asks(pulse_store: Any, since: float = 0.0, limit: int = 100) -> list[dict[str, Any]]:
+    """What the user asked Pulse to bring up (the + on the Pulse screen, a
+    chat's @pulse, a Remind me tag) that the brain hasn't taken yet, oldest
+    first: ``id``, ``text``, ``evidence``, ``due``, ``due_at``, ``asked``
+    ("screen" or "chat"), ``profile``, ``chat_id``, ``recorded_at``. The brain
+    takes each with ``adopt`` and brings it up itself."""
+    _need_external(pulse_store)
+    return [{key: row[key] for key in ("id", "text", "evidence", "due", "due_at", "asked", "profile", "chat_id",
+                                       "recorded_at")}
+            for row in pulse_store.unowned_asks(float(since), max(1, min(int(limit), 500)))]
+
+
+def adopt(pulse_store: Any, item_id: Any, ref: Any) -> bool:
+    """The brain takes an ask (``asks``) as its own ``ref``: it stays in What
+    Pulse remembers, kept by the brain from now on (``remember``, ``forget``,
+    ``sync_memory`` see it by ``ref``). False when it was taken or closed."""
+    _need_external(pulse_store)
+    if not isinstance(item_id, int) or isinstance(item_id, bool) or item_id < 1:
+        raise BrainError("invalid", "id")
+    return pulse_store.adopt_item(item_id, _ref(ref))
+
+
+def take_moments(pulse_store: Any, now: Optional[float] = None) -> list[dict[str, Any]]:
+    """Where the user got to since the brain last looked, oldest first: each
+    arrival or departure at a saved place, or a shop the phone watched for
+    the brain's items said for a place (``remember``'s ``place``). Each:
+    ``id``, ``place`` (its name, or the shop's), ``kind`` ("spot" for a shop),
+    ``on`` ("arrive" or "leave"), ``at``, and ``refs``: the brain's open items
+    waiting for that place. Each is handed over once."""
+    from . import pulse_places as places
+
+    _need_external(pulse_store)
+    now = time.time() if now is None else now
+    name = pulse_store.get(NAME) or EXTERNAL
+    found = []
+    waiting = [item for item in places.waiting(pulse_store) if item.get("brain_ref")]
+    for moment in pulse_store.new_moments():
+        searched = str(moment.get("place_id") or "").partition(":")[2] if moment["kind"] == "spot" else ""
+        match = places.matcher({"name": moment["place"], "kind": moment["kind"]})
+        refs = [item["brain_ref"] for item in waiting
+                if (item.get("place_on") or "arrive") == moment["event"]
+                and (match(item["place_words"]) or (searched and places._phrase(item["place_words"]) == searched))]
+        if pulse_store.moment_handled(moment["id"], {"brain": name, "refs": refs}, now):
+            found.append({"id": moment["id"], "place": moment["place"], "kind": moment["kind"],
+                          "on": moment["event"], "at": moment["at"], "refs": refs})
+    return found
+
+
+# What Pulse left out, from the brain's own decisions ------------------------
+
+LEFT_OUT_REASONS = ("skipped", "quieted", "muted", "off", "over_limit", "not_picked", "resting")
+LEFT_OUT_KINDS = ("commitment", "promise", "date", "follow-up", "reminder", "watch", "intention", "interest", "fact",
+                  "other")
+LEFT_OUT_DEDUPE_S = 24 * 3600.0
+
+
+def left_out(pulse_store: Any, entries: Any, now: Optional[float] = None) -> int:
+    """Journals what the brain decided not to bring up, so What Pulse left out
+    lists it and Bring it up works as for Pulse's own: each entry has
+    ``subject`` (needed, as the brain's cards'), ``text`` (needed), ``why``,
+    ``kind`` (LEFT_OUT_KINDS, default other), ``reason`` (LEFT_OUT_REASONS,
+    default skipped), ``skip`` (a word for why), ``value`` (1-5), ``profile``,
+    ``chat_id``. A subject journaled in the last day isn't again. How many
+    it kept."""
+    _need_external(pulse_store)
+    if not isinstance(entries, (list, tuple)):
+        raise BrainError("invalid", "entries")
+    now = time.time() if now is None else now
+    run_id = f"brain:{pulse_store.get(NAME) or EXTERNAL}"
+    seen = pulse_store.brain_left_out_subjects(run_id, now - LEFT_OUT_DEDUPE_S)
+    rows = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            subject = _subject(entry.get("subject"))
+            text = _text(entry, "text", TEXT_LIMIT, needed=True)
+        except BrainError:
+            continue
+        kind = entry.get("kind") if entry.get("kind") in LEFT_OUT_KINDS else "other"
+        reason = entry.get("reason") if entry.get("reason") in LEFT_OUT_REASONS else "skipped"
+        value = entry.get("value")
+        if subject in seen:
+            continue
+        seen.add(subject)
+        rows.append({"origin": "model", "kind": kind, "text": text, "decision": reason, "subject": subject,
+                     "why": str(entry.get("why") or "")[:TEXT_LIMIT], "skip": str(entry.get("skip") or "")[:40],
+                     "value": int(value) if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 5
+                     else None,
+                     "profile": str(entry.get("profile") or "")[:100], "chat_id": str(entry.get("chat_id") or "")[:200],
+                     "source": "chat"})
+    if rows:
+        pulse_store.add_candidates(run_id, rows, now=now)
+    return len(rows)
+
+
+def brought_up(pulse_store: Any, since: float = 0.0, limit: int = 100) -> list[dict[str, Any]]:
+    """What the user brought up from What Pulse left out of the brain's
+    entries since ``since``: each ``subject``, ``card_id`` (the card Pulse
+    made of it, with the brain's subject) and ``brought_at``. The brain
+    treats it as wanted after all, and keeps ``brought_at`` as its next
+    ``since``."""
+    _need_external(pulse_store)
+    run_id = f"brain:{pulse_store.get(NAME) or EXTERNAL}"
+    return [{"subject": row["subject"], "card_id": row["card_id"], "brought_at": row["brought_at"]}
+            for row in pulse_store.brain_brought_up(run_id, float(since), max(1, min(int(limit), 500)))]

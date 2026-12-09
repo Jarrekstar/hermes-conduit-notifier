@@ -81,14 +81,25 @@ def test_an_external_brains_loop_needs_no_session_host(pulse_live, db, monkeypat
     assert control.state(pulse_live.store, pulse.get_hermes_home())["host_problem"] == ""
 
 
-def test_reminders_tags_reports_and_the_ledger_wait_for_pulses_brain(live):
-    brain.switch(live.store, brain.EXTERNAL)
-    answer = json.loads(asks.handle({"what": "Call Sam"}, session_id=CHAT, home=live.home))
-    assert (answer["ok"], answer["error"]) == (False, "brain_external") and "Settings > Pulse" in answer["note"]
-    with pytest.raises(control.Refused) as refused:
-        control.request_report(live.store)
-    assert refused.value.code == "brain_external"
-    assert tag.add_from("@pulse call Sam tomorrow", session_id=CHAT, home=live.home)[1] == "brain_external"
+def test_asks_tags_and_report_now_go_to_the_external_brain(live):
+    live.store.set("memory", True)
+    brain.attach(live.store, "Mr Frog", take_over=True)
+    answer = json.loads(asks.handle({"what": "Call Sam", "when": time.strftime("%Y-%m-%d", time.localtime(time.time() + 3 * 86400))}, session_id=CHAT, home=live.home))
+    assert answer["ok"] is True, answer
+    added = tag.add_from("@pulse call the dentist tomorrow", session_id=CHAT, home=live.home)
+    assert added[0] is not None and added[1] == ""
+    waiting = brain.asks(live.store)
+    assert [a["text"] for a in waiting][0] == "Call Sam" and len(waiting) == 2 and waiting[0]["asked"] == "chat"
+    assert brain.adopt(live.store, waiting[0]["id"], "ledger:q-9") is True
+    assert brain.adopt(live.store, waiting[0]["id"], "ledger:q-10") is False  # taken already
+    assert [a["id"] for a in brain.asks(live.store)] == [waiting[1]["id"]]
+    assert live.store.brain_item("ledger:q-9")["text"] == "Call Sam"
+    assert brain.remember(live.store, {"ref": "ledger:q-9", "text": "Call Sam about the boiler"})["new"] is False
+    control.request_report(live.store)
+    assert brain.take_requests(live.store) == ["report"] and brain.take_requests(live.store) == []
+    live.store.set("memory", False)
+    with pytest.raises(control.Refused):
+        control.ask(live.store, live.home, "Water the plants")
     ledger.forget_cache()
     assert ledger.recording(live.home) is False
     brain.switch(live.store, brain.PULSE)
@@ -197,6 +208,73 @@ def test_an_external_brain_keeps_pulses_memory(live, monkeypatch):
     brain.remember(live.store, {"ref": "loop:3", "text": "Book the dentist"})
     brain.detach(live.store, "Mr Frog")
     assert control.items(live.store, home=live.home) == []
+
+
+def test_the_brain_reads_the_users_settings_and_when_to_hold(live, monkeypatch):
+    live.store.set("nudge", "gentle")
+    live.store.set("note", "Never bring up work email.")
+    live.store.set("night", ["22:00", "07:00"])
+    live.store.set("quiet_days", [6])
+    live.store.set("time_zone", "UTC")
+    shown = brain.settings(live.store, live.home, 0.0)
+    assert shown["nudge"] == "gentle" and shown["reminders_per_day"] == 1
+    assert shown["note"] == "Never bring up work email." and shown["night"] == ["22:00", "07:00"]
+    assert shown["quiet_days"] == [6] and shown["brief_time"] == live.store.get("brief_time")
+    assert shown["private_pushes"] is True and shown["time_sensitive_daily"] == 3
+    # Each on/off reads as the app shows it: never set, Check before writing and inbox deadlines are on, Where is off.
+    assert shown["look_first"] is True and shown["inbox_deadlines"] is True
+    assert shown["where"] is False and shown["spots"] is True
+    monday_noon = 1797249600.0  # 2026-12-14 12:00 UTC, a Monday
+    monkeypatch.setattr(sys.modules["conduit_push.pulse_hours"], "busy", lambda home, now: None)
+    assert brain.hold(live.store, live.home, monday_noon) == {"why": "", "until": None}
+    assert brain.hold(live.store, live.home, monday_noon + 11 * 3600)["why"] == "night"
+    assert brain.hold(live.store, live.home, monday_noon - 86400)["why"] == "quiet_day"  # Sunday
+    live.store.set("quiet_until", monday_noon + 3600)
+    assert brain.hold(live.store, live.home, monday_noon)["why"] == "vacation"
+    live.store.set("quiet_until", None)
+    monkeypatch.setattr(sys.modules["conduit_push.pulse_hours"], "busy", lambda home, now: ("event", now + 600))
+    assert brain.hold(live.store, live.home, monday_noon) == {"why": "event", "until": monday_noon + 600}
+
+
+def test_the_brains_time_sensitive_pushes_share_pulses_daily_three(live):
+    brain.attach(live.store, "Mr Frog", take_over=True)
+    live.store.set("time_zone", "UTC")
+    monday_noon = 1797249600.0
+    assert [brain.time_sensitive(live.store, live.home, monday_noon + i) for i in range(4)] == [True, True, True, False]
+    assert brain.time_sensitive(live.store, live.home, monday_noon + 86400)  # a new day has room again
+
+
+def test_the_brains_place_items_are_watched_and_their_arrivals_come_to_it(live):
+    places = sys.modules["conduit_push.pulse_places"]
+    brain.attach(live.store, "Mr Frog", take_over=True)
+    brain.remember(live.store, {"ref": "loop:costco", "text": "Return the drill",
+                                "place": {"words": "Costco"}})
+    with pytest.raises(brain.BrainError):
+        brain.remember(live.store, {"ref": "x", "kind": "fact", "text": "t", "place": {"words": "Costco"}})
+    assert [item["brain_ref"] for item in places.waiting(live.store, "arrive")] == ["loop:costco"]
+    live.store.set(sys.modules["conduit_push.pulse_store"].WHERE_SETTING, True)
+    assert places.arrived(live.store, [{"id": "m1", "place_id": "spot:costco", "place": "Costco Budaörs",
+                                        "kind": "spot", "on": "arrive", "at": time.time(), "keep": True}], time.time())
+    taken = brain.take_moments(live.store)
+    assert [(m["place"], m["refs"]) for m in taken] == [("Costco Budaörs", ["loop:costco"])]
+    assert brain.take_moments(live.store) == []  # once
+
+
+def test_what_the_brain_left_out_shows_and_can_be_brought_up(live):
+    brain.attach(live.store, "Mr Frog", take_over=True)
+    kept = brain.left_out(live.store, [
+        {"subject": "mrfrog:case:7", "text": "The gas bill is due Friday", "why": "Held: low stakes", "kind": "reminder"},
+        {"subject": "mrfrog:case:7", "text": "again"}, {"text": "no subject"}, "bad"])
+    assert kept == 1
+    assert brain.left_out(live.store, [{"subject": "mrfrog:case:7", "text": "The gas bill is due Friday"}]) == 0
+    listed = control.left_out(live.store, live.home)
+    entry = next(e for e in listed if e["text"] == "The gas bill is due Friday")
+    card = control.bring_up(live.store, entry["id"], home=live.home)
+    assert live.store.card(card["id"])["subject"] == "mrfrog:case:7"
+    told = brain.brought_up(live.store)
+    assert [(t["subject"], t["card_id"]) for t in told] == [("mrfrog:case:7", card["id"])]
+    live.store.set("ahead_requested", True)
+    assert brain.take_requests(live.store) == ["look_ahead"]
 
 
 def test_the_command_shows_and_picks_the_brain(live, capsys, monkeypatch):

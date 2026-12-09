@@ -3058,7 +3058,7 @@ setting says who thinks:
 
 - `pulse` (default): Pulse's own brain, as before.
 - `external`: another plugin on the host thinks and puts what it finds on
-  Pulse's screen. Pulse stays on, so Conduit shows the screen and every
+  Pulse's screen (0.250.0+: asks, Remind me and Report now go to it). Pulse stays on, so Conduit shows the screen and every
   control works, but Pulse's brain takes no turn and reads nothing. The loop
   still keeps the screen (rests that end, Wrong time, pruning). Typed
   "@pulse" asks and Remind me tags are refused with `brain_external`, as is
@@ -3083,6 +3083,13 @@ The external brain calls `conduit_push.pulse_brain` in-process:
 | `forget(store, ref, now, done=False)` | Closes one, done or cancelled |
 | `sync_memory(store, items, now)` | Makes Pulse's memory hold exactly the brain's items: adds, updates, closes the rest |
 | `memory_feedback(store, since, limit)` | The brain's items the user forgot (Forget) since a time |
+| `settings(store, home, now)` (0.250.0+) | The user's Settings > Pulse, for the brain to honor: nudge and reminders a day, look and brief times, zone, quiet days, vacation, night, private pushes, Time Sensitive cap, the note (What you want from Pulse), profiles, memory, deadlines from Shortcuts, look first |
+| `hold(store, home, now)` | Whether a push should wait now and why: vacation, quiet_day, night, event, driving, focus, with until |
+| `time_sensitive(store, home, now)` | Whether the brain's push may go Time Sensitive: counted in the same 3 a day as Pulse's own |
+| `asks(store, since)` / `adopt(store, id, ref)` | What the user asked Pulse to bring up (+, @pulse, Remind me), for the brain to take as its own |
+| `take_requests(store)` | Report now, `pulse memory now`, `pulse ahead now`, `pulse followups now`, `pulse probe`: each once |
+| `left_out(store, entries, now)` / `brought_up(store, since)` | Journals what the brain held back, for What Pulse left out; what the user brought up from it |
+| `take_moments(store, now)` | Arrivals and departures, and shops walked past, with the brain's items waiting for each (`remember`'s `place`: {"words", "on"}) |
 
 Pulse's brain leaves the brain's memory alone (no follow-ups, calendar moves
 or expiry): the brain keeps it current. `post_card` and the memory calls need Pulse on and the brain `external`, and `beat` the attached

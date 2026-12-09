@@ -415,8 +415,8 @@ def _model(value: Any) -> Optional[dict[str, str]]:
 def request_report(pulse_store: Any) -> None:
     if not pulse_store.get("enabled"):
         raise Refused("pulse_off")
-    if not pulse_brain.thinks(pulse_store):
-        raise Refused("brain_external")  # reports are Pulse's own brain's
+    # With another brain thinking for Pulse, that brain takes the request
+    # (pulse_brain.take_requests) and brings its own report.
     pulse_store.set("report_requested", True)
 
 

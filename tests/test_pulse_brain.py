@@ -233,6 +233,14 @@ def test_the_brain_reads_the_users_settings_and_when_to_hold(live, monkeypatch):
     assert brain.hold(live.store, live.home, monday_noon) == {"why": "event", "until": monday_noon + 600}
 
 
+def test_the_brains_time_sensitive_pushes_share_pulses_daily_three(live):
+    brain.attach(live.store, "Mr Frog", take_over=True)
+    live.store.set("time_zone", "UTC")
+    monday_noon = 1797249600.0
+    assert [brain.time_sensitive(live.store, live.home, monday_noon + i) for i in range(4)] == [True, True, True, False]
+    assert brain.time_sensitive(live.store, live.home, monday_noon + 86400)  # a new day has room again
+
+
 def test_the_brains_place_items_are_watched_and_their_arrivals_come_to_it(live):
     places = sys.modules["conduit_push.pulse_places"]
     brain.attach(live.store, "Mr Frog", take_over=True)

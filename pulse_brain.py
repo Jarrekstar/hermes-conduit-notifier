@@ -505,6 +505,20 @@ def hold(pulse_store: Any, home: Any = None, now: Optional[float] = None) -> dic
     return {"why": "", "until": None}
 
 
+def time_sensitive(pulse_store: Any, home: Any = None, now: Optional[float] = None) -> bool:
+    """Whether the brain's push may go Time Sensitive now: True, counted,
+    while today (the user's day) has room in the TIME_SENSITIVE_DAILY that
+    Pulse's own pushes count in too; False past it (send it as an ordinary
+    push)."""
+    from pathlib import Path
+    from . import pulse, pulse_push
+
+    _need_external(pulse_store)
+    now = time.time() if now is None else now
+    zone = pulse.report_zone(pulse_store, Path(home) if home is not None else Path("."), now)
+    return pulse_push._time_sensitive(pulse_store, zone, now) == pulse_push.TIME_SENSITIVE
+
+
 REQUESTS = (("report", "report_requested"), ("look", "memory_requested"), ("look_ahead", "ahead_requested"),
             ("followups", "followups_now_requested"), ("probe", "probe_requested"))
 

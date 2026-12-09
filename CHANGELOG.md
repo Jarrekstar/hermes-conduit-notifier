@@ -17,7 +17,7 @@ checks it). The format is fixed, because Conduit reads it:
 
 ### New and improved
 
-- With another assistant thinking for Pulse, the + on the Pulse screen, a chat's @pulse, Remind me and Report now work again: that assistant takes them. It also follows your Pulse settings (Gentle, Balanced or Eager, the look and brief times, quiet days, vacation, night, busy, private reminders and what you want from Pulse), things you said for a place or a kind of shop are watched as before, and What Pulse left out lists what it held back, with Bring it up.
+- With another assistant thinking for Pulse, the + on the Pulse screen, a chat's @pulse, Remind me and Report now work again: that assistant takes them. It also follows your Pulse settings (Gentle, Balanced or Eager, the look and brief times, quiet days, vacation, night, busy, private reminders, the 3 Time Sensitive a day and what you want from Pulse), things you said for a place or a kind of shop are watched as before, and What Pulse left out lists what it held back, with Bring it up.
 
 ## 0.249.0 (2026-12-09)
 

@@ -221,6 +221,9 @@ def test_the_brain_reads_the_users_settings_and_when_to_hold(live, monkeypatch):
     assert shown["note"] == "Never bring up work email." and shown["night"] == ["22:00", "07:00"]
     assert shown["quiet_days"] == [6] and shown["brief_time"] == live.store.get("brief_time")
     assert shown["private_pushes"] is True and shown["time_sensitive_daily"] == 3
+    # Each on/off reads as the app shows it: never set, Check before writing and inbox deadlines are on, Where is off.
+    assert shown["look_first"] is True and shown["inbox_deadlines"] is True
+    assert shown["where"] is False and shown["spots"] is True
     monday_noon = 1797249600.0  # 2026-12-14 12:00 UTC, a Monday
     monkeypatch.setattr(sys.modules["conduit_push.pulse_hours"], "busy", lambda home, now: None)
     assert brain.hold(live.store, live.home, monday_noon) == {"why": "", "until": None}

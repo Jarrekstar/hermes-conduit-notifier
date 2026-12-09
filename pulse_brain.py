@@ -443,12 +443,11 @@ def settings(pulse_store: Any, home: Any = None, now: Optional[float] = None) ->
     - ``memory``, ``inbox_deadlines``, ``look_first``, ``look_ahead``,
       ``followups``, ``where``, ``spots``: what Pulse may read and do.
     """
-    from . import pulse_hours, pulse_quiet
+    from . import pulse, pulse_ahead, pulse_hours, pulse_memory, pulse_places, pulse_push, pulse_quiet, pulse_spots
 
     now = time.time() if now is None else now
     zone_name = ""
     try:
-        from . import pulse
         from pathlib import Path
 
         zone = pulse.report_zone(pulse_store, Path(home) if home is not None else Path("."), now)
@@ -466,14 +465,19 @@ def settings(pulse_store: Any, home: Any = None, now: Optional[float] = None) ->
         "quiet_days": list(pulse_quiet.days(pulse_store)),
         "quiet_until": pulse_quiet.until(pulse_store),
         "night": pulse_hours.night_text(pulse_store) or None,
-        "private_pushes": pulse_store.get("private_pushes") is not False,
+        "private_pushes": pulse_push.hides_private(pulse_store),
         "time_sensitive_daily": TIME_SENSITIVE_DAILY,
         "note": str(pulse_store.get("note") or ""),
         "profiles": profiles if profiles else "all",
         "excluded_profiles": list(pulse_store.get("report_excluded") or []),
-        **{key: bool(pulse_store.get(key)) for key in ("memory", "inbox_deadlines", "look_first", "look_ahead",
-                                                         "followups", "where")},
-        "spots": pulse_store.get("spots") is not False,
+        # The same readers as GET /pulse, so each setting's default is the app's.
+        "memory": bool(pulse_store.get("memory")),
+        "followups": bool(pulse_store.get("followups")),
+        "inbox_deadlines": pulse_memory.inbox_on(pulse_store),
+        "look_first": pulse.looks_first(pulse_store),
+        "look_ahead": pulse_ahead.enabled(pulse_store),
+        "where": pulse_places.on(pulse_store),
+        "spots": pulse_spots.on(pulse_store),
     }
 
 

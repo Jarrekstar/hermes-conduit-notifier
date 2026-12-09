@@ -69,8 +69,9 @@ SCHEMA: dict[str, Any] = {
 
 class Refused(Exception):
     """Pulse won't take it: ``code`` is ``invalid`` (``field``), ``past``,
-    ``too_far``, ``pulse_off`` or ``reminders_off`` (memory or follow-ups,
-    which bring it up, are off)."""
+    ``too_far``, ``pulse_off``, ``reminders_off`` (memory or follow-ups,
+    which bring it up, are off) or ``brain_external`` (another assistant
+    thinks for Pulse, pulse_brain, and Pulse keeps no reminders of its own)."""
 
     def __init__(self, code: str, **data: Any) -> None:
         super().__init__(code)
@@ -140,13 +141,15 @@ def add(pulse_store: Any, home: Path, *, what: Any, when: Any = None, source: st
     """Keeps it and answers {"id", "text", "due", "due_at", "at"}: ``at``
     is when it comes. ``chat_id`` (in ``profile``) and ``message_id`` are
     where the user asked, ``evidence`` their words; none for the screen."""
-    from . import pulse, pulse_followup as followup
+    from . import pulse, pulse_brain, pulse_followup as followup
 
     text = re.sub(r"\s+", " ", what).strip() if isinstance(what, str) else ""
     if not text or len(text) > TEXT_LIMIT:
         raise Refused("invalid", field="what")
     if not pulse_store.get("enabled"):
         raise Refused("pulse_off")
+    if not pulse_brain.thinks(pulse_store):
+        raise Refused("brain_external")  # another brain thinks for Pulse: it keeps no reminders (pulse_brain)
     if not pulse_store.get("memory") or not pulse_store.get("followups"):
         raise Refused("reminders_off")
     now = time.time() if now is None else now
@@ -191,6 +194,9 @@ _NOTES = {
     "pulse_off": "Pulse is off. Tell the user they can turn it on in Conduit's Settings > Pulse.",
     "reminders_off": ("Pulse's memory or follow-ups are off, and they bring this up. Tell the user they can turn "
                       "them on in Conduit's Settings > Pulse."),
+    "brain_external": ("Another assistant on this host thinks for Pulse, so Pulse keeps no reminders of its own. Set "
+                       "a reminder on the phone instead, or tell the user they can switch Pulse's brain back in "
+                       "Conduit's Settings > Pulse."),
 }
 
 

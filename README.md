@@ -3049,6 +3049,42 @@ turns and may write `MEMORY.md`, `USER.md` or a skill) doesn't run on its own
 in a guarded room either (plugin 0.214.0+, hermes-conduit#3515); a review you
 ask for there yourself still runs.
 
+## Another assistant thinks for Pulse (plugin 0.248.0+)
+
+Pulse is a screen and controls (the cards, Done, Not now, Wrong time, the
+ratings, Do it) and a brain (memory, follow-ups, the brief, reports, the
+look ahead, delivery checks, places), all model turns. Pulse's `brain`
+setting says who thinks:
+
+- `pulse` (default): Pulse's own brain, as before.
+- `external`: another plugin on the host thinks and puts what it finds on
+  Pulse's screen. Pulse stays on, so Conduit shows the screen and every
+  control works, but Pulse's brain takes no turn and reads nothing. The loop
+  still keeps the screen (rests that end, Wrong time, pruning). Typed
+  "@pulse" asks and Remind me tags are refused with `brain_external`, as is
+  Report now; switching to `external` clears Pulse's place moments and
+  memory claims.
+
+Set it with `hermes conduit-push pulse brain pulse|external` or PUT
+`/api/plugins/conduit_push/pulse` `{"brain": "external"}`. `GET /pulse`'s
+state carries `brain`: `{mode, name, seen_at, stale, problem}`.
+
+The external brain calls `conduit_push.pulse_brain` in-process:
+
+| Call | Does |
+| --- | --- |
+| `attach(store, name, now=, take_over=False, home_chat=None)` | Names the brain; `take_over` switches the setting to `external` |
+| `beat(store, name, now)` | Says it's alive; silent for 30 minutes shows as a problem in Settings > Pulse |
+| `post_card(store, card, now)` | Puts a `noticed` card up (level `push` or `screen`), or updates the open one with the same `subject` |
+| `close_cards(store, subject, now)` | Marks the open cards for a subject done |
+| `feedback(store, subject_prefix, since, limit)` | The user's ratings, Wrong time, Not now, Done and Do it on the brain's cards since a time |
+| `detach(store, name)` | Forgets the brain's name; Pulse's own brain thinks again |
+
+`post_card` needs Pulse on and the brain `external`, and `beat` the attached
+name; else `BrainError` (`pulse_off`, `not_external`, `invalid`). `attach`
+never turns Pulse on: that stays the user's choice. Nothing is specific to one
+assistant: a brain names itself and picks its cards' subjects.
+
 ## Pulse follows the phone's calendar (plugin 0.245.0+)
 
 A dated thing Pulse remembers from a chat ("the dermatologist Dec 7 at 9")

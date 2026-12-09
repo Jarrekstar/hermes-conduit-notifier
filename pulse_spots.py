@@ -56,6 +56,7 @@ from datetime import datetime, timezone, tzinfo
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
+from . import pulse_brain
 from . import pulse_followup as followup
 from . import pulse_places as places
 from . import pulse_store as store
@@ -105,7 +106,7 @@ def on(pulse_store: Any) -> bool:
 def reads(pulse_store: Any, now: float, home: Optional[Path] = None) -> bool:
     """Whether the phone may watch shops for this Pulse: Pulse, Where you
     are and walking past on, and the phone sharing in the background."""
-    return bool(pulse_store.get("enabled")) and on(pulse_store) and places.reads(pulse_store, now, home)
+    return pulse_brain.thinks(pulse_store) and on(pulse_store) and places.reads(pulse_store, now, home)
 
 
 def precise(home: Optional[Path] = None) -> bool:

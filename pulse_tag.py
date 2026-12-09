@@ -97,6 +97,8 @@ _REFUSALS = {
     "pulse_off": "Not added to Pulse: Pulse is off. You can turn it on in Conduit's Settings > Pulse.",
     "reminders_off": ("Not added to Pulse: its memory or follow-ups are off. You can turn them on in Conduit's "
                       "Settings > Pulse."),
+    "brain_external": ("Not added to Pulse: another assistant thinks for Pulse on this host, so Pulse keeps no "
+                       "reminders of its own."),
     "past": "Not added to Pulse: that time has passed.",
     "too_far": "Not added to Pulse: that's more than a year away.",
 }
@@ -233,7 +235,7 @@ def add_from(message: str, *, session_id: str, home: Path, ask: Optional[Callabl
     """Adds what a tagged message asks for, the model having added nothing:
     (the item, "") once added, (None, a refusal's code) when Pulse won't
     take it, (None, "") when the message asks for nothing."""
-    from . import pulse, pulse_asks, pulse_store as store
+    from . import pulse, pulse_asks, pulse_brain, pulse_store as store
 
     root, profile = pulse_asks.pulse_home(home)
     if not (root / store.DB_NAME).exists():
@@ -243,6 +245,8 @@ def add_from(message: str, *, session_id: str, home: Path, ask: Optional[Callabl
     zone = pulse.report_zone(pulse_store, root, now) if zone is None else zone
     if not pulse_store.get("enabled"):
         return None, "pulse_off"
+    if not pulse_brain.thinks(pulse_store):
+        return None, "brain_external"
     found = read(message, ask, now=now, zone=zone)
     if found is not None and not found["asks"]:
         return None, ""

@@ -62,6 +62,7 @@ from datetime import datetime, time as clock, tzinfo
 from pathlib import Path
 from typing import Any, Callable, Collection, Optional, Sequence
 
+from . import pulse_brain
 from . import pulse_dates
 from . import pulse_delivery as delivery
 from . import pulse_followup as followup
@@ -395,7 +396,7 @@ def arrived(pulse_store: Any, moments: Any, now: float) -> bool:
     """The location store took arrivals or departures (``moments``, its
     ingest's): kept for Pulse's next tick while Pulse and Where you are are
     on. True when any was new, so the caller wakes Pulse."""
-    if not pulse_store.get("enabled") or not on(pulse_store):
+    if not pulse_brain.thinks(pulse_store) or not on(pulse_store):
         return False
     usable = [moment for moment in moments if isinstance(moment, dict) and moment.get("on") in ("arrive", "leave")]
     if not usable:

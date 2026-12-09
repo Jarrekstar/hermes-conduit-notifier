@@ -139,7 +139,7 @@ async def post_pulse_ask(request: Request, response: Response) -> Dict[str, Any]
     """{"what": text, "when": "YYYY-MM-DD" | "YYYY-MM-DDTHH:MM" in Pulse's zone, or "at": epoch seconds,
     or neither for tomorrow morning}: something the user asks Pulse to bring up later (Conduit's + on the Pulse screen; the
     conduit_pulse_add tool does the same from a chat). Answers {"item": {"id", "text", "due", "due_at",
-    "at"}}, ``at`` when it comes up; 409 ``past``, ``too_far``, ``pulse_off`` or ``reminders_off``."""
+    "at"}}, ``at`` when it comes up; 409 ``past``, ``too_far``, ``pulse_off``, ``reminders_off`` or ``brain_external``."""
     response.headers["Cache-Control"] = "no-store"
     body = await core._read_json_body(request, PULSE_MAX_BODY_BYTES)
     body = body if isinstance(body, dict) else {}

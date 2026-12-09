@@ -49,6 +49,7 @@ from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterable, Optional, Sequence
 
+from . import pulse_brain
 from . import pulse_evidence as evidence
 from . import pulse_hermes as hermes
 from . import pulse_hours as hours
@@ -372,7 +373,7 @@ def inbox_arrived(pulse_store: store.PulseStore, now: float) -> bool:
     an open watch is there to check. True when it also asked for a run now
     (``memory_requested``): at most every ARRIVAL_EVERY_S, so a busy phone
     doesn't start a run per notification; later arrivals ride the next one."""
-    if not pulse_store.get("enabled") or not pulse_store.get("followups") or not pulse_store.get("memory") \
+    if not pulse_brain.thinks(pulse_store) or not pulse_store.get("followups") or not pulse_store.get("memory") \
             or not pulse_store.open_items(WATCH, 1):
         return False
     pulse_store.set(INBOX_ARRIVED, now)

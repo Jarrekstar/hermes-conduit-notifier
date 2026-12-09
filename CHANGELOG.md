@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.248.0 (2026-12-09)
+
+### New and improved
+
+- Pulse can let another assistant do its thinking. Run `hermes conduit-push pulse brain external`: Pulse stays on in the app, its cards, thumbs, Wrong time and controls keep working, and Pulse's own brain takes no turns. The other assistant posts and closes cards and reads your feedback through the plugin.
+
 ## 0.247.3 (2026-12-09)
 
 ### Fixes

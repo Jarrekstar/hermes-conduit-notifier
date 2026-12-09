@@ -57,6 +57,7 @@ from hermes_constants import get_hermes_home
 
 from . import compaction_skip, stamps
 from . import pulse_delivery as delivery
+from . import pulse_brain as brain_mode
 from . import pulse_ahead as ahead
 from . import pulse_brief as brief
 from . import pulse_calendar as calendar
@@ -740,6 +741,17 @@ def host_problem() -> str:
     return "hermes_too_old"
 
 
+def _external_here() -> bool:
+    """Whether this home's Pulse is on with another brain thinking for it
+    (pulse_brain): its loop takes no turn, so it needs no session host."""
+    try:
+        home = get_hermes_home()
+        return (Path(home) / store.DB_NAME).exists() and brain_mode.external(open_store(home))
+    except Exception:  # noqa: BLE001 — an unreadable store runs nothing
+        logger.debug("conduit_push: Pulse couldn't read who thinks for it", exc_info=True)
+        return False
+
+
 def _say_no_host() -> None:
     """Once, in a dashboard whose Hermes can't run Pulse while it's on, so a
     silent loop has a line in the log (notifier#513)."""
@@ -747,7 +759,8 @@ def _say_no_host() -> None:
     if _said_no_host or not host_problem():
         return
     try:
-        if not (Path(get_hermes_home()) / store.DB_NAME).exists() or not open_store(get_hermes_home()).get("enabled"):
+        if not (Path(get_hermes_home()) / store.DB_NAME).exists() \
+                or not brain_mode.thinks(open_store(get_hermes_home())):
             return
     except Exception:  # noqa: BLE001 — an unreadable store is no reason to fail every tick
         logger.debug("conduit_push: Pulse couldn't read whether it's on", exc_info=True)
@@ -761,8 +774,11 @@ def tick(now: Optional[float] = None) -> None:
     """One pass: reconcile what's in flight, read report ratings, then send
     a probe or the report if one is due. With Pulse off, a turn it sent
     before is still followed to its end, so the Pulse chat's hold
-    (_held_home_turn) ends with it, and nothing else runs."""
-    if _ctx is None or not turns_marked or not _hosts_chats():
+    (_held_home_turn) ends with it, and nothing else runs. With another
+    brain thinking for Pulse (pulse_brain), the loop only keeps the screen:
+    that takes no turn, so it runs on a Hermes that can't host Pulse's."""
+    hosted = _ctx is not None and turns_marked and _hosts_chats()
+    if not hosted and (_ctx is None or not _external_here()):
         _say_no_host()
         return
     home = get_hermes_home()
@@ -772,6 +788,7 @@ def tick(now: Optional[float] = None) -> None:
     on = bool(pulse_store.get("enabled"))
     if not on and not pulse_store.in_flight():
         return
+    thinks = on and brain_mode.thinks(pulse_store)
     now = time.time() if now is None else now
     if build_stamp() != _build:
         # Installed over since this process started: leave the loop to a
@@ -786,7 +803,8 @@ def tick(now: Optional[float] = None) -> None:
         return  # another copy of the plugin in this process runs the loop
     if not pulse_store.claim_leader(_owner, LEADER_TTL_S, now, build=_build):
         return  # another process on this Hermes home runs the loop
-    changed = delivery.reconcile(pulse_store, home, process_started_at=_started_at, now=now)
+    # Turns sent before the brain changed are still followed to their end.
+    changed = delivery.reconcile(pulse_store, home, process_started_at=_started_at, now=now) if hosted else []
     # A report's text carries a day of private chat; keep it only while in flight.
     pulse_store.trim_finished(REPORT)
     pulse_store.trim_finished(FOLLOWUP)  # likewise the chat a follow-up quotes
@@ -796,8 +814,9 @@ def tick(now: Optional[float] = None) -> None:
         return
     # The loop's heartbeat: `pulse status` warns when nothing runs the loop.
     pulse_store.set("last_tick_at", now)
-    # The ledger records while Pulse is on: Hermes's claims are judged from then.
-    claims.start(pulse_store, now)
+    # The ledger records while Pulse's brain is on: Hermes's claims are judged from then.
+    if thinks:
+        claims.start(pulse_store, now)
     _turn_cards(pulse_store, home, changed, now)
     _collect_ratings(pulse_store, home, now)
     # Even with follow-ups turned off: one already sent still lands.
@@ -807,7 +826,7 @@ def tick(now: Optional[float] = None) -> None:
     proposals.settle(pulse_store, home, now)
     # And what the user said they'd do by a time, with nothing on the phone
     # for it: the model never suggested those on its own (2026-12-03).
-    if looks_first(pulse_store):
+    if thinks and looks_first(pulse_store):
         try:
             proposals.from_memory(pulse_store, home, now, report_zone(pulse_store, home, now))
         except Exception:  # noqa: BLE001 — a suggestion is never worth a tick
@@ -839,11 +858,14 @@ def tick(now: Optional[float] = None) -> None:
     memory.forget_inbox(pulse_store, home, now)
     # Arrivals and departures at saved places, before anything else starts:
     # one makes due what waits for it, which memory's run checks first.
-    places.take_moments(pulse_store, home, report_zone(pulse_store, home, now), now)
+    if thinks:
+        places.take_moments(pulse_store, home, report_zone(pulse_store, home, now), now)
     # A pick the look ahead held for a place: its card on the screen once its
     # turn is in, or back to waiting; one no moment reached in time goes there too.
     places.settle_picks(pulse_store, home, now)
     places.release_picks(pulse_store, now)
+    if not thinks:
+        return  # another brain thinks: Pulse's takes no turn and reads nothing (pulse_brain)
     _maybe_memory(pulse_store, home, now)
     # One new turn per tick: a probe first, then a follow-up, a held pick, the brief, then the report.
     if not _maybe_probe(pulse_store, home, now) and not _maybe_followup(pulse_store, home, now) \
@@ -1600,7 +1622,7 @@ def _leads(pulse_store: store.PulseStore) -> bool:
     """Whether this process still runs the loop (a memory run stops when not)."""
     lease = pulse_store.get(store.LEADER)
     return (isinstance(lease, dict) and lease.get("owner") == _owner
-            and isinstance(lease.get("until"), (int, float)) and lease["until"] > time.time() and pulse_store.get("enabled")
+            and isinstance(lease.get("until"), (int, float)) and lease["until"] > time.time() and brain_mode.thinks(pulse_store)
             and bool(pulse_store.get("memory")))
 
 

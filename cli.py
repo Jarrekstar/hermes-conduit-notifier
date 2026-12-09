@@ -77,11 +77,11 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
                            "(\"bot\": the model its Bot Chat is on, the default)")
     pulse = commands.add_parser("pulse", help="Pulse, the proactivity experiment: on, off, status, probe, report, home, outcomes, memory, followups, "
                                                  "cards, rate, done, learned, nudge, budget, candidates, note, quiet, night, "
-                                                 "dates, ahead, inbox, look, where, private, claims, spots, picks")
+                                                 "dates, ahead, inbox, look, where, private, claims, spots, picks, brain")
     pulse.add_argument("pulse_action", choices=["on", "off", "status", "probe", "report", "home", "outcomes", "memory",
                                                 "followups", "cards", "rate", "done", "learned", "nudge", "budget",
                                                 "candidates", "note", "quiet", "night", "dates", "ahead", "inbox",
-                                                "look", "where", "private", "claims", "spots", "picks"])
+                                                "look", "where", "private", "claims", "spots", "picks", "brain"])
     pulse.add_argument("value", nargs="?", default="",
                        help="for home: the id of the chat to use, or 'auto' to find it by title; "
                             "for outcomes: how many to show, or a chat id; "
@@ -106,6 +106,8 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
                             "show the latest; "
                             "for inbox: 'on' or 'off' (off forgets the deadlines it kept), or nothing to show the "
                             "deadlines Pulse kept from the Shortcuts inbox; "
+                            "for brain: 'pulse' (Pulse's own) or 'external' (an assistant on this host thinks "
+                            "for Pulse and Pulse keeps the screen), or nothing to show who thinks; "
                             "for look: 'on' or 'off' (whether Pulse's turns look things up first and suggest "
                             "adds), or nothing to show today's look-ups, what recent turns looked up and what "
                             "they suggested; "
@@ -564,6 +566,7 @@ def _pulse(args: argparse.Namespace) -> int:
     action = args.pulse_action
     # Follow-ups are on by default, so even `followups on|off` needs no file yet.
     listing = action in ("followups", "cards", "rate", "done", "learned", "candidates", "dates", "claims", "picks") \
+        or (action == "brain" and not (args.value or "").strip()) \
         or (action in ("memory", "ahead", "inbox", "look", "where", "private", "spots")
             and (args.value or "").strip() not in ("on", "off")) \
         or (action == "nudge" and not (args.value or "").strip()) \
@@ -646,6 +649,8 @@ def _pulse(args: argparse.Namespace) -> int:
         return _pulse_inbox(pulse_store, home, (args.value or "").strip())
     if action == "look":
         return _pulse_look(pulse_store, home, (args.value or "").strip())
+    if action == "brain":
+        return _pulse_brain(pulse_store, (args.value or "").strip())
     if action == "where":
         return _pulse_where(pulse_store, home, (args.value or "").strip())
     if action == "private":
@@ -655,6 +660,7 @@ def _pulse(args: argparse.Namespace) -> int:
     if action == "spots":
         return _pulse_spots(pulse_store, home, (args.value or "").strip())
     print(f"Pulse: {'on' if pulse_store.get('enabled') else 'off'}")
+    print(_brain_line(pulse_store))
     chat, problem = pulse.home_chat(pulse_store, home, looks_elsewhere=True)
     if chat is not None:
         print(f"Home chat: {_printable(chat.title)} ({_printable(chat.chat_id)})"
@@ -2295,6 +2301,33 @@ def _look_line(pulse_store: Any) -> str:
         if used or cap:
             parts.append(f"{label} {used}" + (f" of {cap}" if cap else ""))
     return f"{title}: on; today (UTC) {', '.join(parts)}"
+
+
+def _brain_line(pulse_store: Any) -> str:
+    from . import pulse_brain
+    shown = pulse_brain.status(pulse_store)
+    if shown["mode"] == pulse_brain.PULSE:
+        return "Brain: Pulse's own"
+    who = shown["name"] or "an assistant on this host (none has checked in)"
+    return _printable(f"Brain: {who} thinks for Pulse; Pulse keeps the screen" +
+                      (f". {shown['problem']}" if shown["problem"] else ""))
+
+
+def _pulse_brain(pulse_store: Any, value: str) -> int:
+    """Who thinks for Pulse (pulse_brain); `pulse` or `external` picks."""
+    from . import pulse_brain
+    if value in pulse_brain.MODES:
+        pulse_brain.switch(pulse_store, value)
+        print("Pulse's own brain thinks again: memory, follow-ups, the brief and the reports run as their switches say."
+              if value == pulse_brain.PULSE else
+              "An assistant on this host thinks for Pulse now. Pulse keeps its screen and controls, and its own "
+              "memory, follow-ups, brief, reports and look ahead wait.")
+        return 0
+    if value:
+        print("Usage: hermes conduit-push pulse brain [pulse|external]")
+        return 2
+    print(_brain_line(pulse_store))
+    return 0
 
 
 def _pulse_look(pulse_store: Any, home: Any, value: str) -> int:

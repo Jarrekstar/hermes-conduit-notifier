@@ -29,6 +29,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Optional
 
+from . import pulse_brain
 from . import pulse_store as store
 
 # How long `enabled` is trusted before the store is read again: this runs on
@@ -151,7 +152,8 @@ def recording(home: Path, now: Optional[float] = None) -> bool:
         cached = _enabled.get(key)
         if cached and now < cached[0]:
             return cached[1]
-    on = (Path(home) / store.DB_NAME).exists() and bool(_store(home).get("enabled"))
+    # Only while Pulse's own brain thinks: its claims are what the rows judge (pulse_brain).
+    on = (Path(home) / store.DB_NAME).exists() and pulse_brain.thinks(_store(home))
     with _lock:
         _enabled[key] = (now + ENABLED_TTL_S, on)
     return on

@@ -1959,6 +1959,41 @@ class PulseStore:
                 "SELECT item_id, topic, rating, rated_at FROM cards WHERE kind=? AND rating!='' AND reason!=?",
                 (kind, WRONG_TIME))]
 
+    def open_cards_with_subject(self, subject: str) -> list[dict]:
+        """The cards about ``subject`` still on the screen (not done, put
+        away for good, rated down for anything but the time, or put back),
+        oldest first (pulse_brain)."""
+        with self._connect() as conn:
+            rows = conn.execute(f"SELECT * FROM cards WHERE subject=? AND level!=? AND {_STILL_UP} ORDER BY id",
+                                (subject, MOMENT)).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_card(self, card_id: int, values: dict[str, Any]) -> bool:
+        """Sets a card's drawn columns (CARD_COLUMNS) and ``seen_at`` /
+        ``updated_at``, never what the user's taps set; whether it's there."""
+        _check_columns(values, CARD_COLUMNS + ("seen_at", "updated_at"))
+        if not values:
+            return False
+        with _lock, self._connect() as conn:
+            return conn.execute(f"UPDATE cards SET {', '.join(f'{key}=?' for key in values)} WHERE id=?",
+                                (*values.values(), card_id)).rowcount == 1
+
+    def card_feedback(self, subject_prefix: str, since: float, limit: int) -> list[dict]:
+        """What the user did with the cards whose subject starts with
+        ``subject_prefix``, for those changed after ``since`` (pulse_brain.feedback),
+        oldest change first."""
+        escaped = subject_prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM (SELECT c.id, c.subject, c.level, c.created_at, c.seen_at, c.rating, c.reason, c.rated_at, "
+                "c.dismissed_at, c.rest_until, c.put_back_at, d.done_at, d.done_by, a.acted_at, "
+                "max(coalesce(c.rated_at, 0), coalesce(c.dismissed_at, 0), coalesce(c.put_back_at, 0), "
+                "coalesce(d.done_at, 0), coalesce(a.acted_at, 0), coalesce(c.seen_at, 0)) AS changed_at "
+                "FROM cards c LEFT JOIN card_done d ON d.card_id = c.id LEFT JOIN card_acts a ON a.card_id = c.id "
+                "WHERE c.subject LIKE ? ESCAPE '\\') WHERE changed_at > ? ORDER BY changed_at, id LIMIT ?",
+                (escaped + "%", since, limit)).fetchall()
+        return [dict(row) for row in rows]
+
     def card(self, card_id: int) -> Optional[dict]:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM cards WHERE id=?", (card_id,)).fetchone()

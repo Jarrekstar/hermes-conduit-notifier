@@ -12,6 +12,7 @@ from typing import Any, Optional
 
 from . import pulse, pulse_candidates, pulse_delivery, pulse_followup, pulse_hermes, pulse_learning, pulse_memory
 from . import pulse_ahead, pulse_claims, pulse_hours, pulse_places, pulse_proposals, pulse_push, pulse_quiet, pulse_spots
+from . import pulse_brain
 from . import pulse_host as host
 from . import pulse_prefs
 from . import pulse_report
@@ -192,7 +193,7 @@ SETTINGS = ("enabled", "memory", "followups", "daily_report", "report_profiles",
             "time_zone",
             "brief_time", "model", "nudge", "memory_daily_tokens", "followup_daily_tokens", "note",
             "quiet_days", "quiet_until", "night", "look_ahead", "inbox_deadlines", "look_first", "where",
-            "private_pushes", "spots")
+            "private_pushes", "spots", "brain")
 # What a daily token budget may be set to.
 MIN_DAILY_TOKENS = 10_000
 MAX_DAILY_TOKENS = 5_000_000
@@ -244,7 +245,9 @@ def update(pulse_store: Any, body: Any, home: Any = None) -> None:
     "today", a day (YYYY-MM-DD) or epoch seconds for "quiet_until", when a
     quiet spell ends, in the user's time zone (``home`` finds it); two
     "HH:MM" (from, to) for "night", when nothing pushes (pulse_hours), or
-    [] for none."""
+    [] for none; "pulse" or "external" for "brain", who thinks for Pulse
+    (pulse_brain: "external" hands it to an assistant on this host, while
+    Pulse's screen and controls stay on)."""
     if not isinstance(body, dict):
         raise Refused("invalid", field="")
     for field in body:
@@ -336,6 +339,9 @@ def update(pulse_store: Any, body: Any, home: Any = None) -> None:
         changes["quiet_days"] = sorted(set(value))
     if "quiet_until" in body:
         changes["quiet_until"] = _quiet_until(pulse_store, body["quiet_until"], home)
+    brain = body.get("brain") if "brain" in body else None
+    if "brain" in body and brain not in pulse_brain.MODES:
+        raise Refused("invalid", field="brain")
     if "night" in body:
         night = pulse_hours.parse_night(body["night"])
         if night is None:
@@ -357,6 +363,8 @@ def update(pulse_store: Any, body: Any, home: Any = None) -> None:
             raise Refused("changed")
     for key, value in changes.items():
         pulse_store.set(key, value)
+    if brain is not None:
+        pulse_brain.switch(pulse_store, brain)
     if changes.get("inbox_deadlines") is False:
         pulse_memory.stop_inbox(pulse_store)  # off forgets what it kept from the inbox
     if changes.get("where") is False or changes.get("enabled") is False:
@@ -407,6 +415,8 @@ def _model(value: Any) -> Optional[dict[str, str]]:
 def request_report(pulse_store: Any) -> None:
     if not pulse_store.get("enabled"):
         raise Refused("pulse_off")
+    if not pulse_brain.thinks(pulse_store):
+        raise Refused("brain_external")  # reports are Pulse's own brain's
     pulse_store.set("report_requested", True)
 
 
@@ -448,7 +458,7 @@ def ask(pulse_store: Any, home: Any, what: Any, when: Any = None, at: Any = None
     """Something the user asks Pulse to bring up later, from the Pulse
     screen (pulse_asks.add): {"id", "text", "due", "due_at", "at"}. ``when``
     is in Pulse's zone; ``at`` (epoch seconds) is a moment, over ``when``; Refused ``invalid`` (``field``), ``past``,
-    ``too_far``, ``pulse_off`` or ``reminders_off``."""
+    ``too_far``, ``pulse_off``, ``reminders_off`` or ``brain_external``."""
     from . import pulse_asks
 
     try:
@@ -940,7 +950,8 @@ def state(pulse_store: Any, home: Path, now: Optional[float] = None) -> dict[str
     running = _number(ticked) and now - ticked <= pulse.STALE_TICK_S
     lease = pulse_store.get(pulse_delivery.store.LEADER)
     zone = pulse.report_zone(pulse_store, Path(home), now)
-    trouble = pulse.turn_trouble(pulse_store, zone) if pulse_store.get("enabled") else None
+    thinks = pulse_brain.thinks(pulse_store)
+    trouble = pulse.turn_trouble(pulse_store, zone) if thinks else None
     usage = pulse_store.get("memory_usage")
     usage = usage if isinstance(usage, dict) else {}
     day = datetime.fromtimestamp(now, zone).strftime("%Y-%m-%d")
@@ -956,7 +967,12 @@ def state(pulse_store: Any, home: Path, now: Optional[float] = None) -> dict[str
         "running": bool(running),
         "stale_build": bool(running and pulse.lease_on_older_build(lease)),
         # Why this dashboard can't run it, as Settings says it (notifier#513).
-        "host_problem": "" if running else pulse.host_problem(),
+        # With another brain thinking, Pulse takes no turn and needs no session host.
+        "host_problem": "" if running or pulse_brain.external(pulse_store) else pulse.host_problem(),
+        # Who thinks for Pulse (pulse_brain): {"mode": "pulse" | "external", "name", "seen_at",
+        # "stale", "problem"}. With "external", memory, follow-ups, the brief, the reports and
+        # the look ahead wait whatever their own switches say.
+        "brain": pulse_brain.status(pulse_store, now),
         "home_chat": {"id": chat.chat_id, "title": chat.title, "pinned": bool(chat.pinned)} if chat else None,
         # Its turns failing in a row (pulse.turn_trouble) is said here too, so
         # every Settings > Pulse that shows the chat's problem shows it.
@@ -977,7 +993,7 @@ def state(pulse_store: Any, home: Path, now: Optional[float] = None) -> dict[str
         "time_zone": str(zone),
         "time_zone_set": pulse_store.get("time_zone") or "",
         "next_report_at": pulse.report.next_time(now, zone, pulse_store.get("report_time"))
-        if pulse_store.get("daily_report") else None,
+        if thinks and pulse_store.get("daily_report") else None,
         "report_profiles": "all" if profiles == "all" else "this",
         # The other profiles it reads, and the ones left out by name that
         # are there now (issue 3241); a plugin without the second can't leave any out.
@@ -987,8 +1003,7 @@ def state(pulse_store: Any, home: Path, now: Optional[float] = None) -> dict[str
         "memory_counts": pulse_store.item_counts(),
         "followups": bool(pulse_store.get("followups")),
         # Follow-ups run with memory, which finds the promises: off without it.
-        "followups_active": bool(pulse_store.get("enabled") and pulse_store.get("followups")
-                                 and pulse_store.get("memory")),
+        "followups_active": bool(thinks and pulse_store.get("followups") and pulse_store.get("memory")),
         "followup_counts": pulse_store.followup_counts(),
         # The daily look ahead (pulse_ahead): runs with memory, like follow-ups.
         "look_ahead": pulse_ahead.enabled(pulse_store),

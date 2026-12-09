@@ -3086,7 +3086,8 @@ The external brain calls `conduit_push.pulse_brain` in-process:
 | `settings(store, home, now)` (0.250.0+) | The user's Settings > Pulse, for the brain to honor: nudge and reminders a day, look and brief times, zone, quiet days, vacation, night, private pushes, Time Sensitive cap, the note (What you want from Pulse), profiles, memory, deadlines from Shortcuts, look first |
 | `hold(store, home, now)` | Whether a push should wait now and why: vacation, quiet_day, night, event, driving, focus, with until |
 | `asks(store, since)` / `adopt(store, id, ref)` | What the user asked Pulse to bring up (+, @pulse, Remind me), for the brain to take as its own |
-| `take_requests(store)` | Report now, once |
+| `take_requests(store)` | Report now, `pulse memory now`, `pulse ahead now`, `pulse followups now`, `pulse probe`: each once |
+| `left_out(store, entries, now)` / `brought_up(store, since)` | Journals what the brain held back, for What Pulse left out; what the user brought up from it |
 | `take_moments(store, now)` | Arrivals and departures, and shops walked past, with the brain's items waiting for each (`remember`'s `place`: {"words", "on"}) |
 
 Pulse's brain leaves the brain's memory alone (no follow-ups, calendar moves

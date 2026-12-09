@@ -249,6 +249,23 @@ def test_the_brains_place_items_are_watched_and_their_arrivals_come_to_it(live):
     assert brain.take_moments(live.store) == []  # once
 
 
+def test_what_the_brain_left_out_shows_and_can_be_brought_up(live):
+    brain.attach(live.store, "Mr Frog", take_over=True)
+    kept = brain.left_out(live.store, [
+        {"subject": "mrfrog:case:7", "text": "The gas bill is due Friday", "why": "Held: low stakes", "kind": "reminder"},
+        {"subject": "mrfrog:case:7", "text": "again"}, {"text": "no subject"}, "bad"])
+    assert kept == 1
+    assert brain.left_out(live.store, [{"subject": "mrfrog:case:7", "text": "The gas bill is due Friday"}]) == 0
+    listed = control.left_out(live.store, live.home)
+    entry = next(e for e in listed if e["text"] == "The gas bill is due Friday")
+    card = control.bring_up(live.store, entry["id"], home=live.home)
+    assert live.store.card(card["id"])["subject"] == "mrfrog:case:7"
+    told = brain.brought_up(live.store)
+    assert [(t["subject"], t["card_id"]) for t in told] == [("mrfrog:case:7", card["id"])]
+    live.store.set("ahead_requested", True)
+    assert brain.take_requests(live.store) == ["look_ahead"]
+
+
 def test_the_command_shows_and_picks_the_brain(live, capsys, monkeypatch):
     monkeypatch.setitem(sys.modules, "hermes_constants", types.SimpleNamespace(get_hermes_home=lambda: live.home))
     run = lambda value="": cli._pulse(types.SimpleNamespace(pulse_action="brain", value=value, extra=""))  # noqa: E731

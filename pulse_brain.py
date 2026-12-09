@@ -505,11 +505,17 @@ def hold(pulse_store: Any, home: Any = None, now: Optional[float] = None) -> dic
     return {"why": "", "until": None}
 
 
+REQUESTS = (("report", "report_requested"), ("look", "memory_requested"), ("look_ahead", "ahead_requested"),
+            ("followups", "followups_now_requested"), ("probe", "probe_requested"))
+
+
 def take_requests(pulse_store: Any) -> list[str]:
     """What the user asked for since the brain last looked, each once:
-    "report" (Report now on the Pulse screen, `pulse report now`)."""
+    "report" (Report now on the Pulse screen, `pulse report now`), "look"
+    (`pulse memory now`: look through the chats now), "look_ahead" (`pulse
+    ahead now`), "followups" (`pulse followups now`), "probe" (`pulse probe`)."""
     _need_external(pulse_store)
-    return ["report"] if pulse_store.take_request("report_requested") else []
+    return [name for name, key in REQUESTS if pulse_store.take_request(key)]
 
 
 def asks(pulse_store: Any, since: float = 0.0, limit: int = 100) -> list[dict[str, Any]]:
@@ -558,3 +564,63 @@ def take_moments(pulse_store: Any, now: Optional[float] = None) -> list[dict[str
             found.append({"id": moment["id"], "place": moment["place"], "kind": moment["kind"],
                           "on": moment["event"], "at": moment["at"], "refs": refs})
     return found
+
+
+# What Pulse left out, from the brain's own decisions ------------------------
+
+LEFT_OUT_REASONS = ("skipped", "quieted", "muted", "off", "over_limit", "not_picked", "resting")
+LEFT_OUT_KINDS = ("commitment", "promise", "date", "follow-up", "reminder", "watch", "intention", "interest", "fact",
+                  "other")
+LEFT_OUT_DEDUPE_S = 24 * 3600.0
+
+
+def left_out(pulse_store: Any, entries: Any, now: Optional[float] = None) -> int:
+    """Journals what the brain decided not to bring up, so What Pulse left out
+    lists it and Bring it up works as for Pulse's own: each entry has
+    ``subject`` (needed, as the brain's cards'), ``text`` (needed), ``why``,
+    ``kind`` (LEFT_OUT_KINDS, default other), ``reason`` (LEFT_OUT_REASONS,
+    default skipped), ``skip`` (a word for why), ``value`` (1-5), ``profile``,
+    ``chat_id``. A subject journaled in the last day isn't again. How many
+    it kept."""
+    _need_external(pulse_store)
+    if not isinstance(entries, (list, tuple)):
+        raise BrainError("invalid", "entries")
+    now = time.time() if now is None else now
+    run_id = f"brain:{pulse_store.get(NAME) or EXTERNAL}"
+    seen = pulse_store.brain_left_out_subjects(run_id, now - LEFT_OUT_DEDUPE_S)
+    rows = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            subject = _subject(entry.get("subject"))
+            text = _text(entry, "text", TEXT_LIMIT, needed=True)
+        except BrainError:
+            continue
+        kind = entry.get("kind") if entry.get("kind") in LEFT_OUT_KINDS else "other"
+        reason = entry.get("reason") if entry.get("reason") in LEFT_OUT_REASONS else "skipped"
+        value = entry.get("value")
+        if subject in seen:
+            continue
+        seen.add(subject)
+        rows.append({"origin": "model", "kind": kind, "text": text, "decision": reason, "subject": subject,
+                     "why": str(entry.get("why") or "")[:TEXT_LIMIT], "skip": str(entry.get("skip") or "")[:40],
+                     "value": int(value) if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 5
+                     else None,
+                     "profile": str(entry.get("profile") or "")[:100], "chat_id": str(entry.get("chat_id") or "")[:200],
+                     "source": "chat"})
+    if rows:
+        pulse_store.add_candidates(run_id, rows, now=now)
+    return len(rows)
+
+
+def brought_up(pulse_store: Any, since: float = 0.0, limit: int = 100) -> list[dict[str, Any]]:
+    """What the user brought up from What Pulse left out of the brain's
+    entries since ``since``: each ``subject``, ``card_id`` (the card Pulse
+    made of it, with the brain's subject) and ``brought_at``. The brain
+    treats it as wanted after all, and keeps ``brought_at`` as its next
+    ``since``."""
+    _need_external(pulse_store)
+    run_id = f"brain:{pulse_store.get(NAME) or EXTERNAL}"
+    return [{"subject": row["subject"], "card_id": row["card_id"], "brought_at": row["brought_at"]}
+            for row in pulse_store.brain_brought_up(run_id, float(since), max(1, min(int(limit), 500)))]

@@ -626,7 +626,10 @@ _ADDED_COLUMNS = (("calendar_seen", "title", "TEXT NOT NULL DEFAULT ''"), ("card
                   ("card_acts", "new_chat", "INTEGER NOT NULL DEFAULT 0"),
                   # Something the user asked Pulse to bring up (pulse_asks): where they
                   # asked, "chat" or "screen"; "" for what memory found.
-                  ("items", "asked", "TEXT NOT NULL DEFAULT ''"))
+                  ("items", "asked", "TEXT NOT NULL DEFAULT ''"),
+                  # An item an external brain keeps in Pulse's memory (pulse_brain.remember):
+                  # its own reference for it, "" for what Pulse's memory found.
+                  ("items", "brain_ref", "TEXT NOT NULL DEFAULT ''"))
 # What report cards said for Why? before a candidate's reason did (an item's card,
 # never shown; a whole report's card), and the setting that says a store has
 # cleared them.
@@ -1395,6 +1398,65 @@ class PulseStore:
                 "SELECT * FROM items WHERE status='open' AND superseded_at IS NULL AND from_inbox!='' "
                 "ORDER BY due_at, id")]
 
+    # An external brain's memory (pulse_brain) ---------------------------------
+
+    def brain_item(self, ref: str) -> Optional[dict]:
+        """The open item an external brain keeps as ``ref``; None for none."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM items WHERE brain_ref=? AND status='open' AND superseded_at IS NULL "
+                               "ORDER BY id DESC LIMIT 1", (ref,)).fetchone()
+        return dict(row) if row else None
+
+    def brain_refs(self) -> list[str]:
+        """The refs of every open item external brains keep."""
+        with self._connect() as conn:
+            return [str(row[0]) for row in conn.execute(
+                "SELECT brain_ref FROM items WHERE brain_ref!='' AND status='open' AND superseded_at IS NULL "
+                "ORDER BY id")]
+
+    def put_brain_item(self, item: dict[str, Any], *, now: float) -> tuple[int, bool]:
+        """Keeps an external brain's item (``brain_ref`` set): updates the open
+        one with that ref in place, else adds it. (id, whether it was new)."""
+        row = {"every_year": "", "occasion": "", "from_inbox": "", "sender": "", "place_words": "", "place_on": "",
+               "calendar": "", "explicit": 1, "message_id": 0, "recorded_at": now, "valid_from": item["mentioned_at"],
+               **item}
+        moves = ("kind", "text", "evidence", "due", "due_at", "mentioned_at", "every_year", "occasion", "profile",
+                 "chat_id")
+        with _lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                found = conn.execute("SELECT id FROM items WHERE brain_ref=? AND status='open' AND superseded_at IS NULL "
+                                     "ORDER BY id DESC LIMIT 1", (row["brain_ref"],)).fetchone()
+                if found is not None:
+                    conn.execute(f"UPDATE items SET {', '.join(f'{c}=?' for c in moves)} WHERE id=?",
+                                 (*(row[c] for c in moves), found[0]))
+                    conn.execute("COMMIT")
+                    return int(found[0]), False
+                columns = ITEM_COLUMNS + ("brain_ref",)
+                item_id = int(conn.execute(
+                    f"INSERT INTO items({', '.join(columns)}) VALUES({','.join('?' * len(columns))})",
+                    tuple(row[column] for column in columns)).lastrowid)
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+        return item_id, True
+
+    def close_brain_item(self, ref: str, *, status: str, closed_by: str, now: float) -> bool:
+        with _lock, self._connect() as conn:
+            return bool(conn.execute(
+                "UPDATE items SET status=?, closed_by=?, closed_at=? WHERE brain_ref=? AND status='open' "
+                "AND superseded_at IS NULL", (status, closed_by, now, ref)).rowcount)
+
+    def brain_items_closed(self, since: float, limit: int) -> list[dict]:
+        """External brains' items closed at ``since`` or later by anyone but a
+        brain (the user's Forget, say), oldest first."""
+        with self._connect() as conn:
+            return [dict(row) for row in conn.execute(
+                "SELECT id, brain_ref, status, closed_by, closed_at FROM items WHERE brain_ref!='' "
+                "AND status!='open' AND typeof(closed_at) IN ('integer', 'real') AND closed_at>=? "
+                "AND closed_by NOT LIKE 'brain:%' ORDER BY closed_at, id LIMIT ?", (since, limit))]
+
     def inbox_items(self) -> list[dict]:
         """Every item memory found in the Shortcuts inbox, whatever became of
         it, for pulse_memory.forget_inbox."""
@@ -1477,15 +1539,17 @@ class PulseStore:
         """The items of ``kinds`` with a day or a time from ``since`` on that
         still stand (open, or reminded of already) and came from a chat on
         memory's own reading: not a yearly fact, a deadline from the
-        Shortcuts inbox, something waiting for a place, or what the user
-        asked Pulse to bring up at a time they chose; soonest first."""
+        Shortcuts inbox, something waiting for a place, what the user
+        asked Pulse to bring up at a time they chose, or what an external
+        brain keeps (it follows the calendar itself); soonest first."""
         if not kinds:
             return []
         with self._connect() as conn:
             rows = conn.execute(
                 f"SELECT * FROM items WHERE kind IN ({','.join('?' * len(kinds))}) AND status IN ('open', 'reminded') "
                 "AND superseded_at IS NULL AND due_at IS NOT NULL AND due_at >= ? AND every_year='' "
-                "AND from_inbox='' AND place_words='' AND asked='' ORDER BY due_at, id", (*kinds, since)).fetchall()
+                "AND from_inbox='' AND place_words='' AND asked='' AND brain_ref='' ORDER BY due_at, id",
+                (*kinds, since)).fetchall()
         return [dict(row) for row in rows]
 
     def event_links(self) -> dict[int, dict]:

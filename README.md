@@ -3078,9 +3078,14 @@ The external brain calls `conduit_push.pulse_brain` in-process:
 | `post_card(store, card, now)` | Puts a `noticed` card up (level `push` or `screen`), or updates the open one with the same `subject` |
 | `close_cards(store, subject, now)` | Marks the open cards for a subject done |
 | `feedback(store, subject_prefix, since, limit)` | The user's ratings, Wrong time, Not now, Done and Do it on the brain's cards since a time |
-| `detach(store, name)` | Forgets the brain's name; Pulse's own brain thinks again |
+| `detach(store, name)` | Forgets the brain's name and closes the memory it kept; Pulse's own brain thinks again |
+| `remember(store, item, now)` (0.249.0+) | Keeps an item in Pulse's memory (What Pulse remembers, `GET /pulse/memory`), or updates the one with the same `ref`: `ref`, `text`, `kind` (commitment, promise, intention, interest, fact, watch), `evidence`, `due` + `due_at`, `every_year` + `occasion`, `mentioned_at`, `profile`, `chat_id` |
+| `forget(store, ref, now, done=False)` | Closes one, done or cancelled |
+| `sync_memory(store, items, now)` | Makes Pulse's memory hold exactly the brain's items: adds, updates, closes the rest |
+| `memory_feedback(store, since, limit)` | The brain's items the user forgot (Forget) since a time |
 
-`post_card` needs Pulse on and the brain `external`, and `beat` the attached
+Pulse's brain leaves the brain's memory alone (no follow-ups, calendar moves
+or expiry): the brain keeps it current. `post_card` and the memory calls need Pulse on and the brain `external`, and `beat` the attached
 name; else `BrainError` (`pulse_off`, `not_external`, `invalid`). `attach`
 never turns Pulse on: that stays the user's choice. Nothing is specific to one
 assistant: a brain names itself and picks its cards' subjects.

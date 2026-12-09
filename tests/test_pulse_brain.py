@@ -152,6 +152,53 @@ def test_an_external_brains_cards_take_the_users_taps(live):
     assert brain.post_card(live.store, card("assistant:case-3")) != third
 
 
+def test_an_external_brain_keeps_pulses_memory(live, monkeypatch):
+    with pytest.raises(brain.BrainError) as refused:
+        brain.remember(live.store, {"ref": "loop:1", "text": "Call the plumber"})
+    assert refused.value.code == "not_external"
+    brain.attach(live.store, "Mr Frog", take_over=True, home_chat=SID)
+    first = brain.remember(live.store, {"ref": "loop:1", "text": "Call the plumber", "due": "2026-12-11",
+                                        "due_at": 1797000000.0}, now=1000.0)
+    assert first["new"]
+    again = brain.remember(live.store, {"ref": "loop:1", "text": "Call the plumber about Thursday",
+                                        "due": "2026-12-11", "due_at": 1797000000.0}, now=1100.0)
+    assert again == {"id": first["id"], "new": False}  # the same ref, kept in place
+    brain.remember(live.store, {"ref": "fact:bday", "kind": "fact", "text": "Anna's birthday",
+                                "every_year": "03-14", "occasion": "birthday"}, now=1100.0)
+    listed = control.items(live.store, home=live.home)
+    assert {item["text"] for item in listed} == {"Call the plumber about Thursday", "Anna's birthday"}
+    plumber = next(item for item in listed if item["id"] == first["id"])
+    assert plumber["kind"] == "commitment" and plumber["due"] == "2026-12-11" and plumber["chat_id"] == SID
+    assert control.state(live.store, live.home)["memory_counts"] == {"commitment": 1, "fact": 1}
+    # Pulse's brain leaves them alone: the calendar doesn't move them.
+    assert live.store.dated_items(("commitment",), 0) == []
+    for bad in ({"text": "no ref"}, {"ref": "x", "text": ""}, {"ref": "x", "text": "t", "kind": "deadline"},
+                {"ref": "x", "text": "t", "due": "2026-12-11"}, {"ref": "x", "text": "t", "due": "soon", "due_at": 1.0},
+                {"ref": "x", "text": "t", "every_year": "03-14"}, {"ref": "x", "text": "t", "status": "done"},
+                {"ref": "a\nb", "text": "t"}, "item"):
+        with pytest.raises(brain.BrainError):
+            brain.remember(live.store, bad)
+    # The user forgets one in What Pulse remembers: the brain hears of it.
+    assert control.forget(live.store, first["id"])
+    told = brain.memory_feedback(live.store, 0)
+    assert [(row["ref"], row["status"], row["closed_by"]) for row in told] == [("loop:1", "cancelled", "user")]
+    assert brain.memory_feedback(live.store, told[-1]["closed_at"] + 1) == []
+    # A sync keeps exactly what the brain knows; its own closes aren't fed back.
+    counts = brain.sync_memory(live.store, [{"ref": "fact:bday", "kind": "fact", "text": "Anna's birthday",
+                                             "every_year": "03-14", "occasion": "birthday"},
+                                            {"ref": "loop:2", "text": "Renew the passport"},
+                                            {"ref": "loop:2", "text": "twice"}, {"text": "bad"}], now=1200.0)
+    assert counts == {"added": 1, "updated": 1, "closed": 0, "skipped": 2}
+    assert brain.sync_memory(live.store, [{"ref": "loop:2", "text": "Renew the passport"}], now=1300.0)["closed"] == 1
+    assert brain.forget(live.store, "loop:2", done=True) and not brain.forget(live.store, "loop:2")
+    assert control.items(live.store, home=live.home) == []
+    assert [row["ref"] for row in brain.memory_feedback(live.store, 0)] == ["loop:1"]
+    # A brain that leaves takes what it kept with it.
+    brain.remember(live.store, {"ref": "loop:3", "text": "Book the dentist"})
+    brain.detach(live.store, "Mr Frog")
+    assert control.items(live.store, home=live.home) == []
+
+
 def test_the_command_shows_and_picks_the_brain(live, capsys, monkeypatch):
     monkeypatch.setitem(sys.modules, "hermes_constants", types.SimpleNamespace(get_hermes_home=lambda: live.home))
     run = lambda value="": cli._pulse(types.SimpleNamespace(pulse_action="brain", value=value, extra=""))  # noqa: E731

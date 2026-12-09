@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.249.0 (2026-12-09)
+
+### New and improved
+
+- With another assistant thinking for Pulse, What Pulse remembers now shows what that assistant knows: its open commitments, promises and dates. Forget takes one back, and the assistant hears of it.
+
 ## 0.248.0 (2026-12-09)
 
 ### New and improved

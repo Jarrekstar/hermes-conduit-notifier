@@ -285,3 +285,16 @@ def test_the_command_shows_and_picks_the_brain(live, capsys, monkeypatch):
     assert run() == 0 and "none has checked in" in capsys.readouterr().out
     assert run("sideways") == 2
     assert run("pulse") == 0 and brain.mode(live.store) == brain.PULSE
+
+
+def test_the_pulse_screen_warns_while_the_external_brain_is_missing_or_quiet(live):
+    live.store.set("enabled", True)
+    assert control.feed(live.store, live.home)["trouble"] == ""
+    control.update(live.store, {"brain": "external"})
+    assert "No assistant" in control.feed(live.store, live.home)["trouble"]  # picked, nobody attached
+    brain.attach(live.store, "Mr Frog")
+    assert control.feed(live.store, live.home)["trouble"] == ""  # it just checked in
+    live.store.set(brain.SEEN, time.time() - brain.STALE_S - 5)
+    assert "Mr Frog hasn't checked in" in control.feed(live.store, live.home)["trouble"]
+    live.store.set("enabled", False)
+    assert control.feed(live.store, live.home)["trouble"] == ""  # off says nothing

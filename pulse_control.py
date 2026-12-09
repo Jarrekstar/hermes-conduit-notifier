@@ -623,12 +623,22 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
             "quiet_ends_at": pulse_quiet.ends_at(pulse_store, zone, now),
             # Its turns failing in a row (pulse.turn_trouble), for a banner
             # on the Pulse screen: the line, or "" while they get through.
-            "trouble": ((pulse.turn_trouble(pulse_store, zone) or {}).get("line", "") if on else ""),
+            # With another brain thinking, Pulse takes no turn: the banner
+            # says when that brain went quiet (pulse_brain.status's problem).
+            "trouble": (_trouble(pulse_store, zone, now) if on else ""),
             # The night (pulse_hours): Not now's "later today" ends when it starts,
             # and at night it's just before the morning brief.
             "night": pulse_hours.night_text(pulse_store),
             "night_now": pulse_hours.is_night(pulse_store, zone, now),
             "brief_time": pulse.report.clock_text(pulse_store.get("brief_time") or pulse.brief.DEFAULT_TIME)}
+
+
+def _trouble(pulse_store: Any, zone: Any, now: float) -> str:
+    """The Pulse screen's warning: Pulse's own turns failing in a row, or,
+    with another brain thinking, that brain gone quiet or not there yet."""
+    if pulse_brain.external(pulse_store):
+        return pulse_brain.status(pulse_store, now)["problem"]
+    return (pulse.turn_trouble(pulse_store, zone) or {}).get("line", "")
 
 
 def see(pulse_store: Any, ids: Any, now: Optional[float] = None, proposals: Any = False) -> int:

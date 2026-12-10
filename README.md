@@ -69,7 +69,9 @@ gateway load the plugin, so no restart is needed.
 
 A profile's chats load plugins from that profile's own `plugins/` folder
 only, so with plugin 0.122.2+ the dashboard links every profile that turns
-the plugin on to the main install (`~/.hermes/plugins/conduit_push`) when it
+the plugin on (lists it in `plugins.enabled`; a config with no list turns no
+plugin on, and its profile is left alone) to the main install
+(`~/.hermes/plugins/conduit_push`) when it
 starts, and again when Conduit updates the plugin; the main gateway does
 the same when it loads the plugin. Every profile then runs the version you
 updated to. A profile with its own gateway runs it once that gateway
@@ -993,7 +995,10 @@ the call on the GA endpoint instead, with the history alone: a GA session
 replaces the request's instructions with its own, so the answer says
 `events: "ga"` and `briefing_applied: false`, and Conduit speaks the GA events
 and sends the briefing as `session.instructions.append` once the call starts
-(Conduit issue 2236). Status only checks that a
+(Conduit issue 2236). A bare HTTP 404 from the old endpoint, with no such
+sentence, tries the GA endpoint too (0.248.2, notifier issue 1426); when that
+one turns the account away as well, the error says ChatGPT didn't offer
+GPT-Live to the account and names both statuses. Status only checks that a
 sign-in exists; the account's voice entitlement is checked when a call starts.
 A sign-in, quota or connection failure is an error: **it never falls back to
 API billing**. Sessions are capped at 10 per minute per profile.
@@ -1227,8 +1232,8 @@ fixed line, so the server's warmup request succeeds.
 
 | Method | Path | Returns |
 |--------|------|---------|
-| GET | `/api/plugins/conduit_push/local-live/status` | `{ok, available, reason, model_path, model_name, api_key, speech_server, in_call, last_request_at, answers_alone}` |
-| POST | `/api/plugins/conduit_push/local-live/key` | `{ok, api_key}`: a new key |
+| GET | `/api/plugins/conduit_push/local-live/status` | `{ok, available, reason, model_path, model_name, api_key, speech_server, in_call, last_request_at, answers_alone}`; `api_key` is null, and no key is made, until the profile has a speech server set (0.249.0) |
+| POST | `/api/plugins/conduit_push/local-live/key` | `{ok, api_key}`: a new key; 409 until the profile has a speech server set |
 | WebSocket | `/api/plugins/conduit_push/local-live/socket` | the speech server relay, plus turn frames |
 | POST | `/api/plugins/conduit_push/local-live/v1/chat/completions` | OpenAI chat completions (streaming or not), key auth |
 | GET | `/api/plugins/conduit_push/local-live/v1/models` | `{object: "list", data: [{id: "conduit"}]}`, key auth |
@@ -1772,6 +1777,16 @@ question or a small task doesn't start a workstream. Change it in Conduit
     hermes -p <bot> conduit-push work on --model anthropic:claude-sonnet-5-5   # new workstreams' model (bot: her own)
     hermes -p <bot> conduit-push work status
 
+For every bot at once, this host has a default of its own (plugin 0.249.0+,
+notifier#1251): a bot that never picked a setting runs it, a profile made
+later included, and a bot's own setting still wins. `--all` sets that default
+and every bot's own setting too:
+
+    hermes conduit-push work off --default    # bots that never picked, new ones too
+    hermes conduit-push work on --default --policy strict
+    hermes conduit-push work off --all        # and every bot's own setting
+    hermes conduit-push work status --default
+
 - The Bot Chat gets `work_list`, `work_start`, `work_send`, `work_stop`,
   `work_read`, `work_close`, `work_note`, `work_propose`, `work_ask`, `work_reply`, `work_tell` and
   `work_directory` (behind
@@ -2218,7 +2233,9 @@ its next digest. A secondary bot is named with `?conduit_profile=`.
   which says nothing about now) and `screen_ask` (what it waits on you to do
   on the screen, or ""), and `agents`: how many background agents it started
   that it's still waiting for, once its own turn has ended. Stopping it stops
-  those agents too (plugin 0.164.14+).
+  those agents too (plugin 0.164.14+). And `processes`: how many background processes its chat
+  started still run (a dev server, a build), whatever its status (plugin
+  0.248.0+), the ones started before a compaction included (plugin 0.248.1+).
 - `bot_chat_agents` counts the background agents the Bot Chat itself started
   that still run (it delegates on Everything Here, or with its workstreams
   off), whatever the policy; Bots Home shows them on the bot's portrait.
@@ -2232,7 +2249,9 @@ its next digest. A secondary bot is named with `?conduit_profile=`.
 - `workstream_sessions` names every workstream's chat, resolved ones too, so
   Conduit keeps them out of its chat lists (not a call's jobs, which stay
   under Voice Jobs). `counts` has `working`, `needs_you` (approvals, questions and work a
-  restart left for you, and screen asks), `ready` and `waiting` (asks to other bots).
+  restart left for you, and screen asks), `ready`, `waiting` (asks to other bots) and `background`: the
+  background processes the Bot Chat and its open workstreams' chats started
+  that still run (plugin 0.248.0+), on the Resolved list too (plugin 0.248.1+).
 - `screen` says who holds the bot's screen now (`controlling`, null when
   nobody), who used it last (`last`) and who waits for it (`waiting`), each
   with `session_id`, `kind` (`workstream`, `bot_chat` or `chat`), `ref`,
@@ -3623,8 +3642,10 @@ with a `reason` (one spoken sentence, up to 200 characters) and
   happens ("call me if the homelab is down for more than 10 minutes"),
   Hermes uses `conduit_call_watch` and only describes the watch: `what`,
   `how` a run checks it, `for_minutes` it must last, and optional `hours`
-  (HH:MM-HH:MM) and `unless`. The plugin writes the cron job through
-  Hermes's own `cronjob` function: named "Call watch: <what>", checked every
+  (HH:MM-HH:MM) and `unless`. The plugin writes the cron job as a
+  `cronjob_manage` tool call through Hermes' dispatch, so a host's own
+  `pre_tool_call` guards on cron jobs see it and can refuse it (0.249.0,
+  notifier#1389): named "Call watch: <what>", checked every
   few minutes (picked from `for_minutes`), with a fixed run prompt. A
   one-time event ("call me when the results are certified") or a time ("call
   me at 12:46") is a watch too, set `once` and, for a slow event, checked
@@ -3639,7 +3660,9 @@ with a `reason` (one spoken sentence, up to 200 characters) and
   another. `sync` takes every watch the What's worth a call note describes
   (Conduit's "Have Hermes watch for this"): it changes and adds watches to
   match and lists the ones the note no longer mentions, which Hermes asks
-  about before removing.
+  about before removing. With calls off, or Call when I ask off, no watch is
+  set up (listing and removing still work), since its call could never ring
+  (0.249.0).
 - **A watch's runs:** each run checks and calls `conduit_watch_report` with
   whether it's happening. The plugin keeps the incident per job in
   `conduit-call-watches.json`, waits out `for_minutes` and the allowed hours,

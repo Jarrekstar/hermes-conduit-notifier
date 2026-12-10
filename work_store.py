@@ -311,6 +311,83 @@ def exists(home: Path) -> bool:
     return path_for(home).is_file()
 
 
+# The host's own default (notifier#1251): what every bot of this Hermes that
+# never picked a setting runs, new profiles included, in the root home. Set
+# with `hermes conduit-push work on|off --default`; a bot's own pick wins.
+HOST_DEFAULTS_FILE = "conduit-host-defaults.json"
+
+
+def host_root(home: Path) -> Path:
+    """The root Hermes home ``home`` belongs to: Hermes' own answer where it
+    has one, else ``home`` with ``profiles/<name>`` taken off."""
+    home = Path(home)
+    try:
+        from hermes_constants import get_default_hermes_root
+
+        return Path(get_default_hermes_root(home=home))
+    except Exception:  # noqa: BLE001 — an older Hermes, or one that answers oddly: the plain rule
+        pass
+    return home.parent.parent if home.parent.name == "profiles" else home
+
+
+# A bot with no registry reads the host default on every tool call (the
+# Bot Chat's policy check), so a read is kept this long; this process's own
+# change clears it at once, another process's shows within it.
+HOST_DEFAULT_CACHE_S = 2.0
+_host_default_cache: dict[str, tuple[float, Optional[str]]] = {}
+
+
+def host_default_policy(home: Path) -> Optional[str]:
+    """The host's default setting, or None when it has none. A value this
+    version doesn't know reads as strict, as a bot's own does."""
+    path = host_root(home) / HOST_DEFAULTS_FILE
+    now = time.monotonic()
+    hit = _host_default_cache.get(str(path))
+    if hit and now - hit[0] < HOST_DEFAULT_CACHE_S:
+        return hit[1]
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        data = None
+    except (OSError, ValueError):
+        # There but unreadable: no default this time, read again next time,
+        # so a default of off never lapses for a while because one read failed.
+        return None
+    value = data.get("workstreams") if isinstance(data, dict) else None
+    if value is not None and value not in POLICIES:
+        value = "strict"
+    _host_default_cache[str(path)] = (now, value)
+    return value
+
+
+def default_policy(home: Path) -> str:
+    """What a bot that never picked a setting runs: the host's default, else
+    DEFAULT_POLICY (workstreams on)."""
+    return host_default_policy(home) or DEFAULT_POLICY
+
+
+def set_host_default_policy(home: Path, policy: Optional[str]) -> None:
+    """Sets the host's default (None takes it away), written whole so a
+    reader never sees half a file."""
+    if policy is not None and policy not in POLICIES:
+        raise ValueError(f"policy must be one of {', '.join(POLICIES)}")
+    path = host_root(home) / HOST_DEFAULTS_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    if policy is None:
+        data.pop("workstreams", None)
+    else:
+        data["workstreams"] = policy
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    os.replace(temp, path)
+    _host_default_cache.pop(str(path), None)
+
+
 class Store:
     """One bot's registry. Cheap to make: each call opens its own connection,
     so a Store can be shared between threads and profile copies."""
@@ -373,7 +450,7 @@ class Store:
     def policy(self) -> str:
         value = self.get_meta("policy", None)
         if value is None:
-            return DEFAULT_POLICY
+            return default_policy(self.home)
         # A value this version doesn't know holds the Bot Chat to strict.
         return value if value in POLICIES else "strict"
 

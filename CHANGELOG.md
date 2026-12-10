@@ -13,6 +13,29 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.253.0 (2026-12-10)
+
+### Security
+
+- The Hermes tools Conduit runs for itself went around other plugins' tool guards: a card Hermes wrote out in its reply instead of showing it, the scheduled jobs behind call watches and place rules, the voice modes' web search, and the vision step of a look at the shared browser. Each now runs as a normal tool call, so a guard plugin on your host can refuse it.
+- Loading the plugin in one profile could link or copy it into another profile that hadn't turned it on, and move that profile's old Bot Chat under its gateway. Both now touch only profiles that list the plugin in plugins.enabled.
+- Local Live's key for your speech server was made even with no speech server set. It's now made only once the profile has one.
+
+### Fixes
+
+- A chat with a standing goal could pile up several identical "Continuing toward your standing goal" turns in its queue, one for each turn that ended while another waited, and each spent a turn of the goal. One now waits at a time.
+- A host workstreams default that couldn't be read once was remembered as no default for a couple of seconds. It's now read again on the next call.
+- A bot with no Work settings of its own read the host's workstreams default from disk on every tool call. It's now read every couple of seconds at most.
+- Hermes could set up a call watch with calls off in Conduit, though its call could never ring. It now says calls are off instead.
+- GPT-Live on some ChatGPT plans (Go, for one) failed with a bare "HTTP 404". The plugin now tries ChatGPT's newer voice endpoint after that 404 too, and when ChatGPT turns the account away there as well, it says ChatGPT didn't offer GPT-Live to the account instead of only a number.
+- A workstream's background processes started before its chat was compacted were left out of its count, and the Resolved list's Work strip showed none.
+
+### New and improved
+
+- On `hermes dashboard`, Conduit now tells the messages Hermes queued itself (a goal's continuation, background results) from yours in a chat's queue, and folds a run of the same automated words into one row.
+- Bot workstreams can be turned off, or set, for every bot on a host at once: `hermes conduit-push work off --default` covers each bot that never picked a setting, new profiles included, and `--all` sets every bot's own setting too. Workstreams stay on by default.
+- A bot's Work panel counts the background processes its Bot Chat and workstreams started that still run, and each workstream says how many of its own are running.
+
 ## 0.252.0 (2026-12-10)
 
 ### New and improved

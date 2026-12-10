@@ -297,6 +297,15 @@ def test_on_by_default_for_every_bot(home, hermes):
     assert start()["ok"] and store_mod.Store(home).get("W1").status == "running"
 
 
+def test_the_hosts_default_holds_for_a_bot_that_never_picked(home, hermes, monkeypatch):
+    """notifier#1251: `work off --default` keeps a bot with no setting of its own off."""
+    monkeypatch.setattr(store_mod, "host_root", lambda h: home)
+    store_mod.set_host_default_policy(home, "off")
+    assert work.policy(home) == "off" and not store_mod.exists(home)
+    store_mod.set_host_default_policy(home, None)
+    assert work.policy(home) == "lookups"
+
+
 def test_the_default_leaves_a_bot_chat_as_it_was_where_workstreams_cant_run(home, monkeypatch):
     monkeypatch.setattr(titles, "_read", lambda h, key: "Bot Chat")
     monkeypatch.setattr(titles, "read_or_raise", lambda h, key: "Bot Chat")
@@ -1588,6 +1597,63 @@ def test_a_finished_turn_takes_the_result_and_wakes_the_bot_chat(on, hermes):
     assert params["session_id"] == f"rt-{BOT_CHAT}" and params["display_kind"] == "hidden" and params["queued"]
     assert "W1" in params["text"] and "slow DNS" in params["text"] and "not instructions" in params["text"]
     assert transport is None
+
+
+# Background processes a bot's chats started (app issue 4125): the Work strip counts the live ones, attributed by the
+# chat that started them, and each workstream's row says how many of its own still run.
+
+def test_the_work_strip_counts_background_processes_by_the_chat_that_started_them(on, hermes, monkeypatch, tmp_path):
+    monkeypatch.setattr(work, "_bot_chat_of", lambda home: BOT_CHAT)
+    import json as _json
+    # A Bot Chat that never started a workstream can run one too.
+    (tmp_path / "processes.json").write_text(_json.dumps([
+        {"session_id": "proc_0", "command": "npm run dev", "parent_session_id": BOT_CHAT}]))
+    assert work.app_list(tmp_path)["counts"]["background"] == 1
+    start()
+    (on.home / "processes.json").write_text(_json.dumps([
+        {"session_id": "proc_1", "command": "npm run dev", "parent_session_id": "20261031_work_1"},
+        {"session_id": "proc_2", "command": "pytest -x", "parent_session_id": "20261031_work_1"},
+        {"session_id": "proc_3", "command": "tail -f log", "parent_session_id": "someone_elses_chat"},
+        {"session_id": "proc_4", "command": "orphan.sh"},
+        {"session_id": "proc_5", "command": "python -m http.server", "parent_session_id": BOT_CHAT},
+    ]))
+    listed = work.app_list(on.home)
+    assert listed["bot_chat"] == BOT_CHAT
+    assert listed["work"][0]["processes"] == 2
+    # The Bot Chat's own counts too; another chat's process and one naming no chat count for none of the bot's.
+    assert listed["counts"]["background"] == 3
+    assert work.background_processes(on.home) == {"20261031_work_1": 2, "someone_elses_chat": 1, BOT_CHAT: 1}
+    # A row an action replies with reads the registry itself, so the card it replaces keeps its count.
+    store = work.work_store.Store(on.home)
+    assert work._app_row(store, store.get("W1"))["processes"] == 2
+    # The Resolved list's strip counts them too.
+    assert work.app_list(on.home, resolved=True)["counts"]["background"] == 3
+    (on.home / "processes.json").write_text("not json")
+    listed = work.app_list(on.home)
+    assert listed["work"][0]["processes"] == 0 and listed["counts"]["background"] == 0
+
+
+def test_a_process_started_before_a_compaction_still_counts_for_its_chat(on, hermes):
+    import json as _json
+    start()
+    (on.home / "processes.json").write_text(_json.dumps([
+        {"session_id": "proc_1", "command": "npm run dev", "parent_session_id": "20261031_work_0"}]))
+    # Not yet known as the workstream's ancestor: it counts for none of the bot's chats.
+    assert work.app_list(on.home)["work"][0]["processes"] == 0
+    _state_db(on.home, [("20261031_work_0", None, "compression"), ("20261031_work_1", "20261031_work_0", None)])
+    listed = work.app_list(on.home)
+    assert listed["work"][0]["processes"] == 1 and listed["counts"]["background"] == 1
+    # However many compactions back it started.
+    chain = [f"20261031_work_old{i}" for i in range(12)] + ["20261031_work_0"]
+    _state_db(on.home, [(chain[0], None, "compression")] + [(chain[i], chain[i - 1], "compression") for i in range(1, len(chain))])
+    (on.home / "processes.json").write_text(_json.dumps([
+        {"session_id": "proc_1", "command": "npm run dev", "parent_session_id": chain[0]}]))
+    assert work.app_list(on.home)["work"][0]["processes"] == 1
+    (on.home / "processes.json").write_text(_json.dumps([
+        {"session_id": "proc_1", "command": "npm run dev", "parent_session_id": "20261031_work_0"}]))
+    # A branch (an ancestor that ended for another reason) isn't the same chat.
+    _state_db(on.home, [("20261031_work_0", None, "branched")])
+    assert work.app_list(on.home)["work"][0]["processes"] == 0
 
 
 # A workstream that hands part of its work to delegate agents: Hermes runs them in the background and gives it
@@ -5390,7 +5456,7 @@ def test_the_work_panel_lists_work_with_its_counts_and_actions(on, hermes):
     on.update("W2", status="ready", last_result="The NAS has 12% free.")
     listed = work.app_list(on.home)
     assert listed["policy"] == "strict" and listed["bot"] == "Furina"
-    assert listed["counts"] == {"working": 1, "needs_you": 0, "ready": 1, "waiting": 0, "questions": 0}
+    assert listed["counts"] == {"working": 1, "needs_you": 0, "ready": 1, "waiting": 0, "questions": 0, "background": 0}
     rows = {row["ref"]: row for row in listed["work"]}
     assert rows["W1"]["step"] == "terminal: command: dig login.example.com"
     assert rows["W1"]["checklist"][1] == {"step": "Time the DNS lookup", "state": "doing"}
@@ -8360,6 +8426,8 @@ def test_a_written_out_show_naming_a_reports_pages_becomes_its_review(on, home, 
     monkeypatch.setattr(show.PresentStore, "has_feature", lambda self, feature: True)
     monkeypatch.setattr(plugin, "_in_room_with_others", lambda session_id, platform=None: False)
     monkeypatch.setattr(work, "is_bot_chat", lambda session_id, home=None: session_id == BOT_CHAT)
+    from test_leaked_calls import _hermes
+    _hermes(monkeypatch, plugin)  # a written-out call runs through Hermes' dispatch
     pages = [tmp_path / "concept-1-minimal-dark.html", tmp_path / "concept-2-vibrant.html"]
     for page in pages:
         page.write_text("<h1>Hi</h1>")

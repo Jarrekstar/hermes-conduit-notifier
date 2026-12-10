@@ -803,7 +803,9 @@ def _store(home: Optional[Path] = None) -> Optional[work_store.Store]:
 
 def policy(home: Optional[Path] = None) -> str:
     """This bot's setting: on (lookups) unless the user turned it off or
-    picked strict or open (M3: on for every bot where workstreams can run). A registry that exists but can't
+    picked strict or open (M3: on for every bot where workstreams can run),
+    or the host's default says otherwise for a bot that never picked
+    (work_store.default_policy, notifier#1251). A registry that exists but can't
     be read is "strict": the coordinator's limits hold until it can be read
     again."""
     home = home or _home()
@@ -812,7 +814,7 @@ def policy(home: Optional[Path] = None) -> str:
     if not work_store.exists(home):
         # The default holds only where workstreams can run: a bot the user
         # never set up keeps its Bot Chat's tools on a Hermes that can't.
-        return "off" if work_broker.unavailable_reason() else work_store.DEFAULT_POLICY
+        return "off" if work_broker.unavailable_reason() else work_store.default_policy(home)
     key = str(home)
     now = time.monotonic()
     hit = _policy_cache.get(key)
@@ -5979,7 +5981,7 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
     mode = policy(home)
     out = {"policy": mode, "bot": _bot_name(home), "bot_chat": _bot_chat_of(home),
            "bot_chat_agents": bot_chat_agents(home), "work": [],
-           "counts": {"working": 0, "needs_you": 0, "ready": 0, "waiting": 0, "questions": 0},
+           "counts": {"working": 0, "needs_you": 0, "ready": 0, "waiting": 0, "questions": 0, "background": 0},
            "max_running": work_store.DEFAULT_MAX_RUNNING, "resolved_count": 0,
            "workstream_sessions": []}
     # Who drives the bot's screen now, apart from who used it last
@@ -5987,7 +5989,14 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
     out["screen"] = _screen_snapshot(home)
     if resolved:
         out["more"] = False
+    # Background processes Hermes runs for the bot's chats now (app issue
+    # 4125): each workstream's on its row, and the Work strip counts the
+    # Bot Chat's and its open workstreams'. A Bot Chat that never started a
+    # workstream can run one too.
+    background = background_processes(home)
     if not work_store.exists(home):
+        if out["bot_chat"] and background:
+            out["counts"]["background"] = chat_processes(home, [out["bot_chat"]], background)[out["bot_chat"]]
         return out
     store = work_store.Store(home)
     if mode != "off" and copy_for(home) is sys.modules[__name__]:
@@ -6016,6 +6025,18 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
             counts["ready"] += 1
         elif work.kind == "ask_out" and work.status == "waiting":
             counts["waiting"] += 1
+    # Each chat's count once per list, its compactions followed (chat_processes);
+    # the rows take theirs from it rather than reading the registry again.
+    listed_rows = store.resolved(before=before, limit=APP_RESOLVED_ROWS + 1) if resolved else open_rows
+    per_chat: dict[str, int] = {}
+    if background:
+        chats = {work.session_id for work in open_rows if work.kind == "workstream" and work.session_id}
+        if out["bot_chat"]:
+            chats.add(out["bot_chat"])
+        listed = {work.session_id for work in listed_rows if work.kind == "workstream" and work.session_id}
+        per_chat = chat_processes(home, chats | listed, background)
+        # The open workstreams' too, on the Resolved list as well, so its strip agrees with the open one's.
+        counts["background"] = sum(per_chat.get(chat, 0) for chat in chats)
     asked: Optional[list] = None
     if mode != "off" and work_coord.mode(store) != "off":
         # What the Bot Chat asked the user and waits on: theirs to answer,
@@ -6023,9 +6044,10 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
         asked = work_coord.open_questions(store)
         counts["questions"] = len(asked)
     if resolved:
-        rows = store.resolved(before=before, limit=APP_RESOLVED_ROWS + 1)
+        rows = listed_rows
         out["more"] = len(rows) > APP_RESOLVED_ROWS
-        out["work"] = [_app_row(store, work, on=mode != "off", screen=screen) for work in rows[:APP_RESOLVED_ROWS]]
+        out["work"] = [_app_row(store, work, on=mode != "off", screen=screen, processes=per_chat)
+                       for work in rows[:APP_RESOLVED_ROWS]]
         return out
 
     # Every open row: active work and work cut off first, then the rest
@@ -6036,7 +6058,8 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
     broker = None
     if mode != "off" and not work_broker.unavailable_reason() and any(work.status == "needs_you" for work in rows):
         broker = work_broker.Broker(home)
-    out["work"] = [_app_row(store, work, on=mode != "off", broker=broker, screen=screen) for work in rows]
+    out["work"] = [_app_row(store, work, on=mode != "off", broker=broker, screen=screen, processes=per_chat)
+                   for work in rows]
     # What the Bot Chat did to keep the work in step, with why (work_coord).
     setting = work_coord.mode(store)
     out["coordination"] = {"mode": setting, "items": []}
@@ -6054,8 +6077,75 @@ def _app_model(work: work_store.Work) -> Optional[dict]:
     return dict(picked) if isinstance(picked, dict) and picked.get("model") else None
 
 
+def background_processes(home: Path) -> dict[str, int]:
+    """How many background processes Hermes runs now for each chat, by the
+    chat that started them (its process registry's ``parent_session_id``,
+    read live as Pulse reads it). A process naming no chat counts for none,
+    never for every chat; an unreadable registry is none."""
+    from . import pulse_evidence
+
+    try:
+        running = pulse_evidence.processes(Path(home))
+    except Exception:  # noqa: BLE001 — the panel still shows the work
+        logger.debug("conduit_push: couldn't read the process registry", exc_info=True)
+        return {}
+    by_chat: dict[str, int] = {}
+    for entry in running:
+        parent = entry.get("parent_session_id")
+        key = parent.strip() if isinstance(parent, str) else ""
+        if key:
+            by_chat[key] = by_chat.get(key, 0) + 1
+    return by_chat
+
+
+_PROCESS_LINEAGE_CAP = 1000
+
+
+def chat_processes(home: Path, chats, background: dict[str, int]) -> dict[str, int]:
+    """Each chat's running background processes, the ones started before a
+    compaction moved it to its current session included: the registry keeps
+    the id a process was started under, so a chat counts its compression
+    ancestors' too, read from the bot's own state.db."""
+    import sqlite3
+
+    chats = [chat for chat in chats if chat]
+    out = {chat: background.get(chat, 0) for chat in chats}
+    path = Path(home) / "state.db"
+    # Only a process filed under a chat no longer current can be an ancestor's.
+    if not background or not path.exists() or not set(background) - set(chats):
+        return out
+    try:
+        db = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=1.0)
+    except sqlite3.Error:
+        return out
+    try:
+        for chat in chats:
+            current = chat
+            seen = {chat}
+            # The whole chain, however many compactions back a process started; the cap only stops damaged data.
+            for _ in range(_PROCESS_LINEAGE_CAP):
+                row = db.execute("SELECT parent_session_id FROM sessions WHERE id = ?", (current,)).fetchone()
+                parent = row[0] if row else None
+                if not parent:
+                    break
+                ended = db.execute("SELECT end_reason FROM sessions WHERE id = ?", (parent,)).fetchone()
+                if not ended or ended[0] != "compression":
+                    break
+                if parent in seen:
+                    break
+                seen.add(parent)
+                out[chat] += background.get(parent, 0)
+                current = parent
+    except sqlite3.Error:
+        logger.debug("conduit_push: couldn't read a chat's compactions for its processes", exc_info=True)
+    finally:
+        db.close()
+    return out
+
+
 def _app_row(store: work_store.Store, work: work_store.Work, *, on: bool = True,
-             broker: Optional[work_broker.Broker] = None, screen: Optional[dict] = None) -> dict:
+             broker: Optional[work_broker.Broker] = None, screen: Optional[dict] = None,
+             processes: Optional[dict] = None) -> dict:
     row = {"ref": work.ref, "kind": work.kind, "status": work.status, "title": work.title,
            "goal": _cut(work.goal, APP_GOAL_CHARS), "session_id": work.session_id,
            "profile": str((work.executor or {}).get("bot") or "") if work.kind == "workstream" else "",
@@ -6081,6 +6171,14 @@ def _app_row(store: work_store.Store, work: work_store.Work, *, on: bool = True,
     # Its own turn has ended and this many delegate agents it started still
     # run: its card says it waits for them (app issue 2142).
     row["agents"] = awaited_agents(store.home, work.ref) if work.status in _RUNNING_STATES else 0
+    # Background processes its chat started that still run (app issue 4125),
+    # whatever its status: a finished workstream can leave a server running.
+    # An action's reply reads the registry itself, so a replaced row keeps its count.
+    if not work.session_id:
+        row["processes"] = 0
+    else:
+        row["processes"] = (processes.get(work.session_id, 0) if processes is not None
+                            else chat_processes(store.home, [work.session_id], background_processes(store.home))[work.session_id])
     tree = _worktree_of(store, work.ref)
     # Its own branch, for the user to merge (M4); "" when it has none.
     row["branch"] = str(tree.get("branch") or "") if tree else ""

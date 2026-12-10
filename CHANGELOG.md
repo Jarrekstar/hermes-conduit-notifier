@@ -13,6 +13,16 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.251.0 (2026-12-10)
+
+### Security
+
+- A bot that is only meant to answer other bots' asks can now be kept to Conduit's work tools: it is never paired with your phone and never reads another profile's shared calendar, contacts, health or location, even if a device tries to pair it.
+
+### New and improved
+
+- `tool_groups` in a profile's plugin settings chooses which of Conduit's tools that bot gets: leave it out for every tool as before, or name `work` for the work tools alone, `phone` for your phone and what Conduit shares, `rooms` for Linked Rooms. A name the plugin doesn't know leaves that bot with no Conduit tools rather than all of them.
+
 ## 0.250.0 (2026-12-09)
 
 ### New and improved

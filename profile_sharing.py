@@ -14,8 +14,10 @@ paired profile's store (reading_profile). If several profiles share with the
 others, the first one wins: the default profile, then named ones
 alphabetically.
 
-Only the standard library here: the dashboard loads the stores as a private
-package (``conduit_push_dashboard_pkg``), and they import this.
+Only the standard library here, and the plugin's own tool_groups.py (which
+reads one config key and imports nothing from the plugin): the dashboard
+loads the stores as a private package (``conduit_push_dashboard_pkg``), and
+they import this.
 """
 
 from __future__ import annotations
@@ -24,6 +26,8 @@ import json
 import re
 from pathlib import Path
 from typing import Callable, List, Tuple
+
+from . import tool_groups
 
 PAIRING_FILE = "conduit-push.json"
 # A folder name goes into notes the agent reads and into the access log, and
@@ -53,6 +57,13 @@ def reading_profile(home: str | Path, devices: Callable[[Path], List[Device]]) -
     read as live, it pinned the old profile to an empty or frozen store and
     could stand in front of the live one for every other profile."""
     home = Path(home)
+    if tool_groups.restricted(home):
+        # A profile kept to some of the plugin's tools (a teammate bot: its
+        # work tools, say) reads no phone data of another profile's, whatever
+        # the device's sharing settings say. It has no phone tools to read
+        # with, and this keeps a store read from finding one anyway: fail
+        # closed, so flipping the setting can never open the door.
+        return None
     own = _devices(devices, home)
     installation = _installation(home)
     if not installation:

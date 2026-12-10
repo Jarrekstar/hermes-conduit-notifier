@@ -37,6 +37,7 @@ except ImportError:  # everything but Windows
 from hermes_constants import get_hermes_home
 
 from . import e2e, link_status
+from . import tool_groups
 from .events import PLUGIN_VERSION, redact_event
 from . import push_proxy
 from .keep_alive import KeepAliveHTTPSHandler
@@ -395,7 +396,13 @@ def claim_pairing(code: str, relay_url: str = DEFAULT_RELAY_URL, gateway_name: s
     """Claim a pairing code and save the pairing (rules in relay_urls.py).
 
     A bad relay URL raises RelayURLError (a ValueError) before the code is sent.
+    A profile kept to some of the plugin's tools (tool_groups, a teammate
+    bot's work tools alone) is never paired: it raises ValueError before the
+    code is sent, so no pairing file appears in it.
     """
+    if tool_groups.restricted():
+        raise ValueError("This bot runs only Conduit's work tools, so it isn't paired with a phone. "
+                         "Take tool_groups out of its plugin settings to pair it.")
     base = check_claim_base(relay_url)
     name = gateway_name.strip() or default_gateway_name()
     body = _request(

@@ -68,6 +68,20 @@ provides_tools:
 provides_middleware:
   - tool_execution
 config_schema:
+  tool_groups:
+    type: list
+    label: Which of Conduit's tools this bot gets
+    description: >-
+      Every tool unless you name groups here, so a profile you talk to is
+      unchanged. Leave it out for all of them. A profile set to [work] gets
+      only the work tools (work_reply, work_ask, work_start and the rest of a
+      bot's own workstreams): a teammate bot that answers other bots' asks and
+      needs no phone. [phone] is the user's phone and what Conduit shares with
+      Hermes (calendar, contacts, health, location, maps, pages, calls,
+      notifications); [rooms] is the Linked Rooms tools. A name this doesn't
+      know leaves the profile with no Conduit tools at all rather than all of
+      them. A profile with any of these set is never paired with a phone and
+      never reads another profile's shared phone data.
   cleanup_disbanded_rooms:
     type: str
     choices: [delete, "off"]

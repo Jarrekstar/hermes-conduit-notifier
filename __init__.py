@@ -22,8 +22,8 @@ from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, 
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
                room_memory, room_planner, room_posts, room_rules, room_tool,
-               push_place, room_wakeups, screen_lock, session_titles, settings_tool, show_tool, turn_surface, voice_archive,
-               work_tool)
+               push_place, room_wakeups, screen_lock, session_titles, settings_tool, show_tool, tool_groups, turn_surface,
+               voice_archive, work_tool)
 from .session_titles import bot_name as _bot_name, title as _session_title, titled as _titled
 from .client import enqueue
 from .present_store import PresentStore
@@ -103,9 +103,48 @@ def _tool_execution(**kwargs: Any) -> Any:
     return clarify_loop.middleware(is_child_session=_is_child, **kwargs)
 
 
+class _RestrictedContext:
+    """Hermes' plugin context, with only the tools and skills this profile's
+    ``tool_groups`` setting allows let through.
+
+    Every module registers what it has through ``ctx`` (register_tool,
+    register_skill); this stands in front of it so a profile that named, say,
+    ``[work]`` never has the phone's tools registered at all - not hidden by a
+    check at call time, simply never there for a turn to see. Everything else
+    Hermes asks of a plugin's context (hooks, idle tasks, the unload callback)
+    goes straight through.
+    """
+
+    def __init__(self, ctx: Any, home: Any) -> None:
+        self._ctx = ctx
+        self._home = Path(home)
+
+    def register_tool(self, **kwargs: Any) -> Any:
+        if not tool_groups.allows(kwargs.get("name"), self._home):
+            return None
+        return self._ctx.register_tool(**kwargs)
+
+    def register_skill(self, name: Any = None, path: Any = None, **kwargs: Any) -> Any:
+        wanted = name if name is not None else kwargs.get("name")
+        if not tool_groups.allows_skill(wanted, self._home):
+            return None
+        return self._ctx.register_skill(name, path, **kwargs)
+
+    def __getattr__(self, item: str) -> Any:
+        return getattr(self._ctx, item)
+
+
 def register(ctx: Any) -> None:
     global _profile
     _profile = ctx.profile_name
+    # Which of the plugin's tools this profile runs (tool_groups.py): a teammate
+    # bot that only answers other bots' asks keeps the work tools, and the
+    # phone's tools are never registered at all.
+    named_groups = tool_groups.groups(Path(get_hermes_home()))
+    if named_groups is not None:
+        logger.info("conduit_push: this profile runs only the %s tools (tool_groups in its config)",
+                    ", ".join(sorted(named_groups)) or "no")
+        ctx = _RestrictedContext(ctx, Path(get_hermes_home()))
     # Every profile that turns the plugin on runs this copy from its next
     # load (profile_copies, hermes-conduit#1538).
     _point_profiles_here()
@@ -117,9 +156,11 @@ def register(ctx: Any) -> None:
     # A chat's step follows its turn through a mid-turn compaction.
     live_steps.lineage = live_activity.compacted_from
     # Pulse (designs/proactivity.md): off unless turned on, and then only
-    # the gateway process sends anything.
-    pulse.register(ctx)
-    _register_predict_task(ctx)
+    # the gateway process sends anything. A profile restricted to some of the
+    # plugin's tools (a teammate bot) has no Pulse to think for.
+    if named_groups is None:
+        pulse.register(ctx)
+        _register_predict_task(ctx)
     if hasattr(ctx, "on_unload"):
         ctx.on_unload(_unload)
     # A group room's turns aren't saved into the memory provider as the

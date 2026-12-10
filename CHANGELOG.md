@@ -18,6 +18,7 @@ checks it). The format is fixed, because Conduit reads it:
 ### New and improved
 
 - With another assistant thinking for Pulse, the Pulse screen warns when that assistant hasn't checked in lately or isn't there yet, as it does when Pulse's own turns fail. Settings > Pulse can now pick who thinks for Pulse.
+
 ## 0.251.0 (2026-12-10)
 
 ### Security

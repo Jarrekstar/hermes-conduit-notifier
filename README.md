@@ -3069,7 +3069,7 @@ Set it with `hermes conduit-push pulse brain pulse|external` or PUT
 `/api/plugins/conduit_push/pulse` `{"brain": "external"}`. `GET /pulse`'s
 state carries `brain`: `{mode, name, seen_at, stale, problem}`.
 Conduit's Settings > Pulse picks it (Pulse, or the attached assistant by its
-name) and shows that status; from 0.251.0, while the external brain is
+name) and shows that status; from 0.252.0, while the external brain is
 missing or quiet, the feed's `trouble` carries `problem`, so the Pulse screen
 warns over the cards as it does when Pulse's own turns fail.
 

@@ -18,6 +18,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from fastapi import HTTPException, Request, Response
@@ -701,6 +702,15 @@ def pair_profile(body: Any, profile: Optional[str] = None, path: Any = None,
     """
     if not isinstance(body, dict):
         raise core.TokenError(400, "Expected a JSON object")
+    # A profile kept to some of the plugin's tools (a teammate bot with the
+    # work tools alone) has no phone to notify and nothing to read from one:
+    # it is never paired, by the app on connect or by hand, so no pairing
+    # file can appear in it. The profile's own setting decides, not the
+    # request, so a device that connects anyway is turned away with why.
+    home = Path(path).parent if path is not None else core._pairing_state_path().parent
+    if core._plugin_package_module("tool_groups").restricted(home):
+        raise core.TokenError(409, "This bot runs only Conduit's work tools, so it isn't paired with a phone. "
+                                   "Take tool_groups out of its plugin settings to pair it.")
     code = body.get("pairing_code")
     code = code.strip().upper() if isinstance(code, str) else ""
     if not _PAIRING_CODE.match(code):

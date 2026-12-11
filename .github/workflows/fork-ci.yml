@@ -1,0 +1,49 @@
+name: Fork CI
+
+# The fork's merge gate (Jarrekstar/hermes-conduit-notifier). Targeted tests
+# only, about a minute: every Pulse test except the persona simulations, the
+# external-brain contract and the changelog/version check. The upstream
+# workflows (tests.yml's full suite, upstream-contract) still run beside it,
+# but only "fork-gate" decides an auto-merge.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: fork-ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  targeted:
+    name: Targeted tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: tests/requirements.txt
+      - run: python -m pip install -r tests/requirements.txt
+      - name: Pulse tests (no personas), changelog, tool groups
+        run: >-
+          python -m pytest --rootdir=tests -q -n 4 --dist load
+          tests/test_changelog.py
+          $(ls tests/test_pulse*.py tests/test_tool_groups*.py 2>/dev/null | grep -v test_pulse_personas.py)
+
+  fork-gate:
+    name: fork-gate
+    if: always()
+    needs: [targeted]
+    runs-on: ubuntu-latest
+    steps:
+      - run: '[ "${{ needs.targeted.result }}" = success ]'

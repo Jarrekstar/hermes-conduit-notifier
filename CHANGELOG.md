@@ -13,6 +13,14 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.254.0 (2026-12-11)
+
+### New and improved
+
+- With another assistant thinking for Pulse, Settings > Pulse can set how many pushes a day it may send (0 to 20, or follow the nudge level), and when its morning briefing and evening wrap-up come and what they cover. `hermes conduit-push pulse pushes` shows or sets the first.
+- That assistant's cards can offer their own Not now time, like "after your 3 pm meeting", beside in an hour, tonight and tomorrow.
+- That assistant's pushes now go like Pulse's own: titled as Pulse, opening Pulse, and saying only that Pulse has something when Hide private reminders is on.
+
 ## 0.253.0 (2026-12-10)
 
 ### Security

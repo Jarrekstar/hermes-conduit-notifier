@@ -3113,6 +3113,16 @@ The external brain calls `conduit_push.pulse_brain` in-process:
 | `take_requests(store)` | Report now, `pulse memory now`, `pulse ahead now`, `pulse followups now`, `pulse probe`: each once |
 | `left_out(store, entries, now)` / `brought_up(store, since)` | Journals what the brain held back, for What Pulse left out; what the user brought up from it |
 | `take_moments(store, now)` | Arrivals and departures, and shops walked past, with the brain's items waiting for each (`remember`'s `place`: {"words", "on"}) |
+| `push(store, card_id=, title=, body=, level=, private=, count=, home=)` (0.254.0+) | Sends the brain's push the way Pulse's own go: titled as Pulse (`pulse.noticed`), routed to Pulse's chat, private ones hidden with Hide private reminders on |
+| `pushes_per_day(store)` (0.254.0+) | The brain's push budget, set in Settings > Pulse ("Pushes a day", 0-20) or `pulse pushes <n>`; unset, from the nudge level (2/5/8) |
+
+From 0.254.0 `settings()` and `GET /pulse` also carry `pushes_per_day` (+
+`pushes_per_day_set`), `brief` and `wrapup` (`{on, time, sections}`; the
+briefing's time is `brief_time`), set with PUT `/pulse`'s `pushes_per_day`,
+`brain_brief` and `brain_wrapup`. A posted card may carry `snooze_at` and
+`snooze_label`, its smart Not now time: the feed shows it as the card's
+`snooze`, and `/pulse/dismiss` takes `until` `suggested`, `hour` or `tonight`
+(the wrap-up time) on the brain's cards.
 
 Pulse's brain leaves the brain's memory alone (no follow-ups, calendar moves
 or expiry): the brain keeps it current. `post_card` and the memory calls need Pulse on and the brain `external`, and `beat` the attached

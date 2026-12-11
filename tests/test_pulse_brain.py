@@ -298,3 +298,78 @@ def test_the_pulse_screen_warns_while_the_external_brain_is_missing_or_quiet(liv
     assert "Mr Frog hasn't checked in" in control.feed(live.store, live.home)["trouble"]
     live.store.set("enabled", False)
     assert control.feed(live.store, live.home)["trouble"] == ""  # off says nothing
+
+
+def test_pushes_a_day_follows_the_nudge_until_set(live):
+    live.store.set("nudge", "gentle")
+    assert brain.settings(live.store, live.home, 0.0)["pushes_per_day"] == 2
+    live.store.set("nudge", "eager")
+    shown = brain.settings(live.store, live.home, 0.0)
+    assert shown["pushes_per_day"] == 8 and shown["pushes_per_day_set"] is False
+    control.update(live.store, {"pushes_per_day": 4})
+    shown = brain.settings(live.store, live.home, 0.0)
+    assert shown["pushes_per_day"] == 4 and shown["pushes_per_day_set"] is True
+    assert control.state(live.store, live.home)["pushes_per_day"] == 4
+    for bad in (-1, 21, "5", True, 2.5):
+        with pytest.raises(control.Refused):
+            control.update(live.store, {"pushes_per_day": bad})
+    assert live.store.get("pushes_per_day") == 4  # a bad value changes nothing
+    control.update(live.store, {"pushes_per_day": None})
+    assert brain.settings(live.store, live.home, 0.0)["pushes_per_day"] == 8
+
+
+def test_the_briefing_and_the_wrap_up_are_set_in_pulse(live):
+    shown = brain.settings(live.store, live.home, 0.0)
+    assert shown["brief"]["on"] and shown["brief"]["sections"] == list(brain.BRIEF_SECTIONS)
+    assert shown["wrapup"] == {"on": True, "time": "20:30", "sections": list(brain.WRAPUP_SECTIONS)}
+    control.update(live.store, {"brain_brief": {"time": "7:15", "sections": ["weather", "calendar"]},
+                                "brain_wrapup": {"on": False, "time": "21:00"}})
+    shown = brain.settings(live.store, live.home, 0.0)
+    assert shown["brief"] == {"on": True, "time": "07:15", "sections": ["calendar", "weather"]}
+    assert live.store.get("brief_time") == "07:15"  # the briefing's time is Pulse's brief time
+    assert shown["wrapup"]["on"] is False and shown["wrapup"]["time"] == "21:00"
+    state = control.state(live.store, live.home)
+    assert state["wrapup"]["time"] == "21:00" and state["brief"]["time"] == "07:15"
+    for bad in ({"sections": ["news"]}, {"time": "25:00"}, {"on": "yes"}, {"colour": "red"}, "on"):
+        with pytest.raises(control.Refused):
+            control.update(live.store, {"brain_wrapup": bad})
+
+
+def test_a_brain_card_carries_its_smart_snooze_and_the_fixed_rests(live):
+    brain.attach(live.store, "Mr Frog", take_over=True)
+    live.store.set("time_zone", "UTC")
+    now = time.time()
+    first = brain.post_card(live.store, card(snooze_at=now + 3 * 3600, snooze_label="after your 3 pm meeting"))
+    entry = next(c for c in control.feed(live.store, live.home)["cards"] if c["id"] == first)
+    assert entry["snooze"] == {"at": now + 3 * 3600, "label": "after your 3 pm meeting"}
+    assert control.dismiss(live.store, first, True, until="suggested", home=live.home, now=now)
+    assert live.store.card(first)["rest_until"] == now + 3 * 3600
+    other = brain.post_card(live.store, card("assistant:case-9"))
+    assert "snooze" not in next(c for c in control.feed(live.store, live.home)["cards"] if c["id"] == other)
+    with pytest.raises(control.Refused):  # no suggested time on this one
+        control.dismiss(live.store, other, True, until="suggested", home=live.home, now=now)
+    assert control.dismiss(live.store, other, True, until="hour", home=live.home, now=now)
+    assert live.store.card(other)["rest_until"] == now + 3600
+    control.dismiss(live.store, other, False, now=now)
+    noon = 1797249600.0  # 12:00 UTC
+    assert control.dismiss(live.store, other, True, until="tonight", home=live.home, now=noon)
+    assert live.store.card(other)["rest_until"] == noon + 8.5 * 3600  # the wrap-up, 20:30
+    for bad in ({"snooze_at": "soon"}, {"snooze_at": now, "snooze_label": "x" * 41}):
+        with pytest.raises(brain.BrainError):
+            brain.post_card(live.store, card("assistant:case-3", **bad))
+
+
+def test_the_brains_push_goes_like_pulses_own(live, monkeypatch):
+    sent = []
+    monkeypatch.setattr(sys.modules["conduit_push.client"], "enqueue", lambda event: sent.append(event) or True)
+    with pytest.raises(brain.BrainError):
+        brain.push(live.store, card_id=1, title="Heads up", body="The bill is due Friday.")
+    brain.attach(live.store, "Mr Frog", take_over=True)
+    assert brain.push(live.store, card_id=1, title="Heads up", body="The bill is due Friday.", level="active",
+                      home=live.home)
+    assert sent[-1]["title_label"] == "pulse.noticed" and sent[-1]["title"] == "Heads up"
+    live.store.set("private_pushes", True)
+    brain.push(live.store, card_id=2, title="Heads up", body="Your blood test results", private=True, home=live.home)
+    assert "blood" not in str(sent[-1])
+    with pytest.raises(brain.BrainError):
+        brain.push(live.store, card_id=3, title="x", body="y", level="loud")

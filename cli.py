@@ -83,11 +83,11 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
                            "(\"bot\": the model its Bot Chat is on, the default)")
     pulse = commands.add_parser("pulse", help="Pulse, the proactivity experiment: on, off, status, probe, report, home, outcomes, memory, followups, "
                                                  "cards, rate, done, learned, nudge, budget, candidates, note, quiet, night, "
-                                                 "dates, ahead, inbox, look, where, private, claims, spots, picks, brain")
+                                                 "dates, ahead, inbox, look, where, private, claims, spots, picks, brain, pushes")
     pulse.add_argument("pulse_action", choices=["on", "off", "status", "probe", "report", "home", "outcomes", "memory",
                                                 "followups", "cards", "rate", "done", "learned", "nudge", "budget",
                                                 "candidates", "note", "quiet", "night", "dates", "ahead", "inbox",
-                                                "look", "where", "private", "claims", "spots", "picks", "brain"])
+                                                "look", "where", "private", "claims", "spots", "picks", "brain", "pushes"])
     pulse.add_argument("value", nargs="?", default="",
                        help="for home: the id of the chat to use, or 'auto' to find it by title; "
                             "for outcomes: how many to show, or a chat id; "
@@ -114,6 +114,8 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
                             "deadlines Pulse kept from the Shortcuts inbox; "
                             "for brain: 'pulse' (Pulse's own) or 'external' (an assistant on this host thinks "
                             "for Pulse and Pulse keeps the screen), or nothing to show who thinks; "
+                            "for pushes: how many pushes a day that assistant may send (0-20), 'default' to follow "
+                            "the nudge level, or nothing to show it; "
                             "for look: 'on' or 'off' (whether Pulse's turns look things up first and suggest "
                             "adds), or nothing to show today's look-ups, what recent turns looked up and what "
                             "they suggested; "
@@ -627,7 +629,7 @@ def _pulse(args: argparse.Namespace) -> int:
     action = args.pulse_action
     # Follow-ups are on by default, so even `followups on|off` needs no file yet.
     listing = action in ("followups", "cards", "rate", "done", "learned", "candidates", "dates", "claims", "picks") \
-        or (action == "brain" and not (args.value or "").strip()) \
+        or (action in ("brain", "pushes") and not (args.value or "").strip()) \
         or (action in ("memory", "ahead", "inbox", "look", "where", "private", "spots")
             and (args.value or "").strip() not in ("on", "off")) \
         or (action == "nudge" and not (args.value or "").strip()) \
@@ -712,6 +714,8 @@ def _pulse(args: argparse.Namespace) -> int:
         return _pulse_look(pulse_store, home, (args.value or "").strip())
     if action == "brain":
         return _pulse_brain(pulse_store, (args.value or "").strip())
+    if action == "pushes":
+        return _pulse_pushes(pulse_store, (args.value or "").strip())
     if action == "where":
         return _pulse_where(pulse_store, home, (args.value or "").strip())
     if action == "private":
@@ -2388,6 +2392,23 @@ def _pulse_brain(pulse_store: Any, value: str) -> int:
         print("Usage: hermes conduit-push pulse brain [pulse|external]")
         return 2
     print(_brain_line(pulse_store))
+    return 0
+
+
+def _pulse_pushes(pulse_store: Any, value: str) -> int:
+    """Pushes a day for the brain that thinks for Pulse (pulse_brain):
+    a number 0-20 sets it, `default` follows the nudge level again."""
+    from . import pulse_brain
+    if value:
+        try:
+            chosen = None if value == "default" else pulse_brain.pushes_value(int(value) if value.isdigit() else -1)
+        except pulse_brain.BrainError:
+            print(f"Usage: hermes conduit-push pulse pushes [0-{pulse_brain.PUSHES_MAX}|default]")
+            return 2
+        pulse_store.set(pulse_brain.PUSHES_SETTING, chosen)
+    count = pulse_brain.pushes_per_day(pulse_store)
+    follows = pulse_store.get(pulse_brain.PUSHES_SETTING) is None
+    print(f"Pushes a day: {count}" + (" (from the nudge level)" if follows else ""))
     return 0
 
 

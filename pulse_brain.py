@@ -240,15 +240,26 @@ def _card_row(card: Any) -> dict[str, Any]:
 def post_card(pulse_store: Any, card: Any, now: Optional[float] = None) -> int:
     """Puts the external brain's card on the screen, or updates the one it
     put up with the same ``subject`` that's still up (seen again as new).
-    ``card`` holds any of POSTED; ``subject`` and ``title`` are needed. Its id."""
+    ``card`` holds any of POSTED; ``subject`` and ``title`` are needed. It
+    may also carry ``snooze_at`` (epoch seconds) and ``snooze_label`` (a few
+    words, "after your 3 pm meeting"): the smart default Not now offers on
+    the card (``snooze``). Its id."""
     _need_external(pulse_store)
     now = time.time() if now is None else now
+    if isinstance(card, dict):
+        wanted = _snooze_of(card)
+        card = {k: v for k, v in card.items() if k not in ("snooze_at", "snooze_label")}
+    else:
+        wanted = None
     row = _card_row(card)
     up = pulse_store.open_cards_with_subject(row["subject"])
     if up:
         pulse_store.update_card(up[-1]["id"], {**row, "seen_at": None, "updated_at": now})
-        return int(up[-1]["id"])
-    return pulse_store.add_card({**row, "created_at": now})
+        card_id = int(up[-1]["id"])
+    else:
+        card_id = int(pulse_store.add_card({**row, "created_at": now}))
+    _keep_snooze(pulse_store, card_id, wanted)
+    return card_id
 
 
 def close_cards(pulse_store: Any, subject: Any, now: Optional[float] = None) -> int:
@@ -441,7 +452,10 @@ def settings(pulse_store: Any, home: Any = None, now: Optional[float] = None) ->
       out, before the brain's own rules);
     - ``profiles`` ("all" or the ones to read) and ``excluded_profiles``;
     - ``memory``, ``inbox_deadlines``, ``look_first``, ``look_ahead``,
-      ``followups``, ``where``, ``spots``: what Pulse may read and do.
+      ``followups``, ``where``, ``spots``: what Pulse may read and do;
+    - ``pushes_per_day`` (the brain's push budget; ``pushes_per_day_set``
+      False while it follows the nudge level), ``brief`` and ``wrapup``
+      ({"on", "time", "sections"}): the cards the brain writes each day.
     """
     from . import pulse, pulse_ahead, pulse_hours, pulse_memory, pulse_places, pulse_push, pulse_quiet, pulse_spots
 
@@ -478,6 +492,8 @@ def settings(pulse_store: Any, home: Any = None, now: Optional[float] = None) ->
         "look_ahead": pulse_ahead.enabled(pulse_store),
         "where": pulse_places.on(pulse_store),
         "spots": pulse_spots.on(pulse_store),
+        # The brain's own: Pushes a day, the briefing and the wrap-up.
+        **brain_settings(pulse_store),
     }
 
 
@@ -642,3 +658,211 @@ def brought_up(pulse_store: Any, since: float = 0.0, limit: int = 100) -> list[d
     run_id = f"brain:{pulse_store.get(NAME) or EXTERNAL}"
     return [{"subject": row["subject"], "card_id": row["card_id"], "brought_at": row["brought_at"]}
             for row in pulse_store.brain_brought_up(run_id, float(since), max(1, min(int(limit), 500)))]
+
+
+# The brain's own daily settings (Settings > Pulse, shown while it thinks) ---
+
+# Pushes a day: the external brain's push budget. Unset, it follows the
+# nudge level. Pulse's own brain doesn't read it.
+PUSHES_SETTING = "pushes_per_day"
+PUSHES_MAX = 20
+NUDGE_PUSHES = {"gentle": 2, "balanced": 5, "eager": 8}
+# The morning briefing and the evening wrap-up cards the brain writes: on or
+# off, the time (the briefing's is Pulse's brief_time) and which sections.
+BRIEF_SETTING = "brain_brief"
+WRAPUP_SETTING = "brain_wrapup"
+BRIEF_SECTIONS = ("night", "calendar", "due", "weather")
+WRAPUP_SECTIONS = ("done", "open", "tomorrow", "held")
+WRAPUP_TIME = "20:30"
+
+
+def pushes_per_day(pulse_store: Any) -> int:
+    value = pulse_store.get(PUSHES_SETTING)
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= PUSHES_MAX:
+        return value
+    nudge = pulse_store.get("nudge") if pulse_store.get("nudge") in NUDGE_PUSHES else "balanced"
+    return NUDGE_PUSHES[nudge]
+
+
+def pushes_value(value: Any) -> Optional[int]:
+    """A "Pushes a day" a request may set: a whole number 0..PUSHES_MAX, or
+    None to follow the nudge level again. Raises BrainError otherwise."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= PUSHES_MAX:
+        raise BrainError("invalid", PUSHES_SETTING)
+    return value
+
+
+def _clock_text(value: Any) -> Optional[str]:
+    if not isinstance(value, str) or not re.match(r"^\d{1,2}:\d{2}$", value.strip()):
+        return None
+    hour, minute = (int(part) for part in value.strip().split(":"))
+    return f"{hour:02d}:{minute:02d}" if hour < 24 and minute < 60 else None
+
+
+def daily_card(pulse_store: Any, setting: str) -> dict[str, Any]:
+    """The briefing's or the wrap-up's {"on", "time", "sections"}, defaults filled in."""
+    sections = BRIEF_SECTIONS if setting == BRIEF_SETTING else WRAPUP_SECTIONS
+    stored = pulse_store.get(setting)
+    stored = stored if isinstance(stored, dict) else {}
+    if setting == BRIEF_SETTING:
+        when = _clock_text(str(pulse_store.get("brief_time") or "")) or "08:00"
+    else:
+        when = _clock_text(stored.get("time")) or WRAPUP_TIME
+    picked = stored.get("sections")
+    picked = [s for s in picked if s in sections] if isinstance(picked, list) else list(sections)
+    return {"on": stored.get("on") is not False, "time": when, "sections": picked}
+
+
+def daily_card_value(setting: str, value: Any) -> dict[str, Any]:
+    """What a request may store for the briefing or the wrap-up: any of "on"
+    (bool), "time" ("HH:MM"; the briefing's goes to brief_time, so the
+    caller stores it there) and "sections" (a list of that card's sections)."""
+    sections = BRIEF_SECTIONS if setting == BRIEF_SETTING else WRAPUP_SECTIONS
+    if not isinstance(value, dict) or set(value) - {"on", "time", "sections"}:
+        raise BrainError("invalid", setting)
+    out: dict[str, Any] = {}
+    if "on" in value:
+        if not isinstance(value["on"], bool):
+            raise BrainError("invalid", setting)
+        out["on"] = value["on"]
+    if "time" in value:
+        when = _clock_text(value["time"])
+        if when is None:
+            raise BrainError("invalid", setting)
+        out["time"] = when
+    if "sections" in value:
+        picked = value["sections"]
+        if not isinstance(picked, list) or any(s not in sections for s in picked):
+            raise BrainError("invalid", setting)
+        out["sections"] = [s for s in sections if s in picked]
+    return out
+
+
+def store_daily_card(pulse_store: Any, setting: str, value: dict[str, Any]) -> None:
+    """Merges a checked ``daily_card_value`` into what's stored."""
+    stored = pulse_store.get(setting)
+    stored = dict(stored) if isinstance(stored, dict) else {}
+    if setting == BRIEF_SETTING and "time" in value:
+        pulse_store.set("brief_time", value["time"])
+        value = {k: v for k, v in value.items() if k != "time"}
+    stored.update(value)
+    pulse_store.set(setting, stored)
+
+
+def brain_settings(pulse_store: Any) -> dict[str, Any]:
+    """The settings only an external brain reads, as settings() and GET /pulse give them."""
+    return {"pushes_per_day": pushes_per_day(pulse_store),
+            "pushes_per_day_set": pulse_store.get(PUSHES_SETTING) is not None,
+            "brief": daily_card(pulse_store, BRIEF_SETTING),
+            "wrapup": daily_card(pulse_store, WRAPUP_SETTING)}
+
+
+# Snooze: a smart default per card, and fixed rests -------------------------
+
+SNOOZE_SETTING = "brain_snooze"
+SNOOZE_LABEL_LIMIT = 40
+SNOOZE_KEEP = 500
+# Not now's choices on a brain's card (POST /pulse/dismiss "until"), beside
+# Pulse's own later_today / tomorrow / next_week: in an hour, at the evening
+# wrap-up, or the card's own suggested time.
+HOUR, TONIGHT, SUGGESTED = "hour", "tonight", "suggested"
+SNOOZES = (HOUR, TONIGHT, SUGGESTED)
+MIN_SNOOZE_S = 10 * 60.0
+
+
+def _snoozes(pulse_store: Any) -> dict[str, Any]:
+    stored = pulse_store.get(SNOOZE_SETTING)
+    return dict(stored) if isinstance(stored, dict) else {}
+
+
+def _keep_snooze(pulse_store: Any, card_id: int, snooze: Optional[dict[str, Any]]) -> None:
+    kept = _snoozes(pulse_store)
+    kept.pop(str(card_id), None)
+    if snooze:
+        kept[str(card_id)] = snooze
+    if len(kept) > SNOOZE_KEEP:
+        for key in sorted(kept, key=lambda k: int(k))[:len(kept) - SNOOZE_KEEP]:
+            kept.pop(key, None)
+    pulse_store.set(SNOOZE_SETTING, kept)
+
+
+def _snooze_of(card: dict[str, Any]) -> Optional[dict[str, Any]]:
+    at, label = card.get("snooze_at"), card.get("snooze_label", "")
+    if at is None:
+        return None
+    if isinstance(at, bool) or not isinstance(at, (int, float)) or at != at or at <= 0:
+        raise BrainError("invalid", "snooze_at")
+    if not isinstance(label, str) or len(label) > SNOOZE_LABEL_LIMIT or any(ord(ch) < 32 for ch in label):
+        raise BrainError("invalid", "snooze_label")
+    return {"at": float(at), "label": label.strip()}
+
+
+def snooze(pulse_store: Any, card_id: Any, now: Optional[float] = None) -> Optional[dict[str, Any]]:
+    """A brain card's suggested snooze {"at", "label"} while it's still ahead, else None."""
+    now = time.time() if now is None else now
+    found = _snoozes(pulse_store).get(str(card_id))
+    if not isinstance(found, dict) or not isinstance(found.get("at"), (int, float)):
+        return None
+    return found if found["at"] - now >= MIN_SNOOZE_S else None
+
+
+def snooze_until(pulse_store: Any, card_id: Any, choice: str, zone: Any, now: float) -> float:
+    """When a brain card put away with ``choice`` (SNOOZES) comes back."""
+    from datetime import datetime, timedelta
+
+    if choice == HOUR:
+        return now + 3600.0
+    if choice == TONIGHT:
+        hour, minute = (int(p) for p in daily_card(pulse_store, WRAPUP_SETTING)["time"].split(":"))
+        local = datetime.fromtimestamp(now, zone)
+        at = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if at.timestamp() - now < MIN_SNOOZE_S:
+            at = at + timedelta(days=1)
+        return at.timestamp()
+    if choice == SUGGESTED:
+        found = snooze(pulse_store, card_id, now)
+        if found is None:
+            raise BrainError("invalid", "until")
+        return float(found["at"])
+    raise BrainError("invalid", "until")
+
+
+# Pushes the brain sends, the way Pulse's own go -----------------------------
+
+def push(pulse_store: Any, *, card_id: Optional[int], title: str, body: str, level: str = "",
+         private: bool = False, count: int = 1, home: Any = None) -> bool:
+    """Sends one push for the brain's card(s), titled and routed as Pulse's
+    own pushes (its home chat, "pulse.noticed"), so a tap opens Pulse. With
+    Hide private reminders on, a private one says only that Pulse has
+    something. ``level`` is passive, active or time-sensitive (ask
+    time_sensitive() first for the last). Whether it was queued."""
+    from pathlib import Path
+
+    from . import pulse, pulse_proposals, pulse_push
+    from .client import enqueue
+    from .events import push_event
+
+    _need_external(pulse_store)
+    if level and level not in pulse_push.LEVELS:
+        raise BrainError("invalid", "level")
+    title = _text({"title": title}, "title", TEXT_LIMIT, needed=True)
+    body = _text({"body": body}, "body", TEXT_LIMIT, needed=True)
+    where = Path(home) if home is not None else Path(".")
+    chat = pulse.home_chat(pulse_store, where)[0] if home is not None else None
+    hide = private and pulse_push.hides_private(pulse_store)
+    event = push_event(
+        "response.ready",
+        identifier=f"pulse-brain-{card_id or 0}-{int(time.time() * 1000)}",
+        session_id=chat.chat_id if chat else "",
+        profile=pulse_proposals.profile_name(where) if home is not None else "default",
+        title=title,
+        title_label="pulse.noticed",
+        session_title=pulse_store.get("home_title") or "Pulse",
+        body=pulse_push.PRIVATE_BODY if hide else body,
+        count=count if count > 1 else None,
+        level=level or None,
+        private=hide,
+    )
+    return bool(enqueue(event))

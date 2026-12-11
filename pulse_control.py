@@ -193,7 +193,7 @@ SETTINGS = ("enabled", "memory", "followups", "daily_report", "report_profiles",
             "time_zone",
             "brief_time", "model", "nudge", "memory_daily_tokens", "followup_daily_tokens", "note",
             "quiet_days", "quiet_until", "night", "look_ahead", "inbox_deadlines", "look_first", "where",
-            "private_pushes", "spots", "brain")
+            "private_pushes", "spots", "brain", "pushes_per_day", "brain_brief", "brain_wrapup")
 # What a daily token budget may be set to.
 MIN_DAILY_TOKENS = 10_000
 MAX_DAILY_TOKENS = 5_000_000
@@ -347,6 +347,18 @@ def update(pulse_store: Any, body: Any, home: Any = None) -> None:
         if night is None:
             raise Refused("invalid", field="night")
         changes[pulse_hours.SETTING] = night
+    # The external brain's own settings (pulse_brain): Pushes a day (null
+    # follows the nudge level), and the briefing's and the wrap-up's
+    # {"on", "time", "sections"}.
+    brain_cards: dict[str, dict[str, Any]] = {}
+    try:
+        if "pushes_per_day" in body:
+            changes[pulse_brain.PUSHES_SETTING] = pulse_brain.pushes_value(body["pushes_per_day"])
+        for field, setting in (("brain_brief", pulse_brain.BRIEF_SETTING), ("brain_wrapup", pulse_brain.WRAPUP_SETTING)):
+            if field in body:
+                brain_cards[setting] = pulse_brain.daily_card_value(setting, body[field])
+    except pulse_brain.BrainError as exc:
+        raise Refused("invalid", field=exc.field) from exc
     if toggle is not None:
         # Changed against the list as it is when written, so two devices
         # picking at once both keep their pick. First, so a refusal here
@@ -363,6 +375,8 @@ def update(pulse_store: Any, body: Any, home: Any = None) -> None:
             raise Refused("changed")
     for key, value in changes.items():
         pulse_store.set(key, value)
+    for setting, value in brain_cards.items():
+        pulse_brain.store_daily_card(pulse_store, setting, value)
     if brain is not None:
         pulse_brain.switch(pulse_store, brain)
     if changes.get("inbox_deadlines") is False:
@@ -601,6 +615,10 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
             entry["do_it_elsewhere"] = reason
         if card["id"] in likes:
             entry["do_it_like"] = likes[card["id"]]
+        suggested = pulse_brain.snooze(pulse_store, card["id"], now) if card.get("subject") else None
+        if suggested:
+            # An external brain's smart Not now time: {"at", "label"} (pulse_brain.snooze).
+            entry["snooze"] = suggested
         proposal = pulse_store.proposal(card.get("proposal")) if card["kind"] == pulse_proposals.PROPOSAL else None
         if proposal is not None:
             entry["proposal"] = pulse_proposals.entry(proposal, Path(home) if home is not None else Path("."), now)
@@ -722,11 +740,21 @@ def dismiss(pulse_store: Any, card_id: Any, dismissed: Any = True, now: Optional
             until: Any = None, home: Any = None) -> bool:
     """Swipes a card away ("Not now", nothing learned) until later today,
     tomorrow or next week (``until``, pulse_followup.RESTS: it comes back
-    as new then) or for good, or puts it back with False; whether it
+    as new then; on an external brain's card also pulse_brain.SNOOZES: in an
+    hour, tonight at the wrap-up, or its suggested time) or for good, or puts it back with False; whether it
     changed. ``home`` gives the user's time zone (pulse.report_zone)."""
     now = time.time() if now is None else now
     rest_until = None
-    if until is not None and dismissed is True:
+    if until in pulse_brain.SNOOZES and dismissed is True:
+        # A brain card's own choices: in an hour, at the wrap-up, its suggested time.
+        if not isinstance(card_id, int) or isinstance(card_id, bool) or pulse_store.card(card_id) is None:
+            raise Refused("invalid", field="card")
+        zone = pulse.report_zone(pulse_store, Path(home) if home else Path("."), now)
+        try:
+            rest_until = pulse_brain.snooze_until(pulse_store, card_id, until, zone, now)
+        except pulse_brain.BrainError as exc:
+            raise Refused("invalid", field="until") from exc
+    elif until is not None and dismissed is True:
         if not isinstance(until, str) or until not in pulse_followup.RESTS:
             raise Refused("invalid", field="until")
         if not isinstance(card_id, int) or isinstance(card_id, bool) or pulse_store.card(card_id) is None:
@@ -983,6 +1011,8 @@ def state(pulse_store: Any, home: Path, now: Optional[float] = None) -> dict[str
         # "stale", "problem"}. With "external", memory, follow-ups, the brief, the reports and
         # the look ahead wait whatever their own switches say.
         "brain": pulse_brain.status(pulse_store, now),
+        # The external brain's own settings: pushes_per_day (+ _set), brief, wrapup.
+        **pulse_brain.brain_settings(pulse_store),
         "home_chat": {"id": chat.chat_id, "title": chat.title, "pinned": bool(chat.pinned)} if chat else None,
         # Its turns failing in a row (pulse.turn_trouble) is said here too, so
         # every Settings > Pulse that shows the chat's problem shows it.

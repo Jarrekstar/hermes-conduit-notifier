@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import re
 import time
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 PULSE = "pulse"
 EXTERNAL = "external"
@@ -52,7 +52,7 @@ SUBJECT_LIMIT = 200
 # What a posted card may set: the card columns the screen draws from. Never
 # its learning columns (rating, done, rest), which only the user's taps move.
 POSTED = ("kind", "level", "title", "quote", "news", "why", "profile", "chat_id", "chat_title", "topic", "brief",
-          "look", "place", "band", "subject")
+          "look", "place", "band", "subject", "message_id")
 # The kind an external brain posts: "noticed", the plain card the app draws
 # for anything Pulse noticed. Pulse's own kinds (follow-ups, report items,
 # suggestions) carry state only Pulse's brain keeps.
@@ -230,7 +230,10 @@ def _card_row(card: Any) -> dict[str, Any]:
     if row["level"] not in LEVELS:
         raise BrainError("invalid", "level")
     for field, value in row.items():
-        if not isinstance(value, str):
+        if field == "message_id":
+            if type(value) is not int or value <= 0 or not row.get("chat_id"):
+                raise BrainError("invalid", field)
+        elif not isinstance(value, str):
             raise BrainError("invalid", field)
     if not row.get("title", "").strip():
         raise BrainError("invalid", "title")
@@ -832,7 +835,8 @@ def snooze_until(pulse_store: Any, card_id: Any, choice: str, zone: Any, now: fl
 # Pushes the brain sends, the way Pulse's own go -----------------------------
 
 def push(pulse_store: Any, *, card_id: Optional[int], title: str, body: str, level: str = "",
-         private: bool = False, count: int = 1, home: Any = None) -> bool:
+         private: bool = False, count: int = 1, home: Any = None,
+         require_open: Sequence[int] = ()) -> bool:
     """Sends one push for the brain's card(s), titled and routed as Pulse's
     own pushes (its home chat, "pulse.noticed"), so a tap opens Pulse. With
     Hide private reminders on, a private one says only that Pulse has
@@ -865,4 +869,11 @@ def push(pulse_store: Any, *, card_id: Optional[int], title: str, body: str, lev
         level=level or None,
         private=hide,
     )
+    if require_open:
+        cards = pulse_store.card_states(list(require_open))
+        if len(cards) != len(set(require_open)) or any(
+            row["done_at"] is not None or row["dismissed_at"] is not None or row["put_back_at"] is not None
+            or (row["rating"] == "down" and row["reason"] != "wrong_time") for row in cards
+        ):
+            return False
     return bool(enqueue(event))

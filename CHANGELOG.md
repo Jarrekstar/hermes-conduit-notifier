@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.254.1 (2026-12-12)
+
+### New and improved
+
+- An assistant thinking for Pulse can link a card to its matching chat message and check that all the cards in a push are still open before queuing it.
+
 ## 0.254.0 (2026-12-11)
 
 ### New and improved

@@ -1207,6 +1207,7 @@ routes:
   - POST /pulse/backfill
   - POST /pulse/dismiss
   - POST /pulse/done
+  - POST /pulse/external-action
   - GET /pulse/feed
   - POST /pulse/feed/seen
   - GET /pulse/followups

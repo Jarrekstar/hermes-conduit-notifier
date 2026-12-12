@@ -265,6 +265,79 @@ def post_card(pulse_store: Any, card: Any, now: Optional[float] = None) -> int:
     return card_id
 
 
+_ACTION_REF = re.compile(r"[A-Za-z0-9._:-]{1,80}\Z")
+
+
+def _action_card(card_id: Any, ref: Any) -> None:
+    if type(card_id) is not int or card_id <= 0:
+        raise BrainError("invalid", "card")
+    if not isinstance(ref, str) or not _ACTION_REF.fullmatch(ref):
+        raise BrainError("invalid", "ref")
+
+
+def _action_owner(pulse_store: Any, now: float, name: str | None = None) -> str:
+    _need_external(pulse_store)
+    state = status(pulse_store, now)
+    if state["stale"] or name is not None and state["name"] != name:
+        raise BrainError("not_external")
+    return str(state["name"])
+
+
+def offer_action(pulse_store: Any, name: str, card_id: int, subject: str, ref: str, label: str,
+                 expires_at: float, now: float) -> bool:
+    """Attach the visible part of one immutable action to a posted card."""
+    _action_card(card_id, ref)
+    owner = _action_owner(pulse_store, now, name)
+    if (not isinstance(label, str) or not 1 <= len(label.strip()) <= 80
+            or any(ord(char) < 32 for char in label)):
+        raise BrainError("invalid", "label")
+    if type(expires_at) not in (int, float) or not now < expires_at <= now + 86400:
+        raise BrainError("invalid", "expires_at")
+    return bool(pulse_store.offer_external_action(card_id, owner, _subject(subject), ref, label.strip(),
+                                                   expires_at, now))
+
+
+def queue_action(pulse_store: Any, card_id: Any, ref: Any, now: float) -> bool:
+    """Record the owner's tap. The tap carries no service arguments."""
+    _action_card(card_id, ref)
+    owner = _action_owner(pulse_store, now)
+    return bool(pulse_store.take_external_action(card_id, owner, ref, "offered", "queued", now))
+
+
+def pending_actions(pulse_store: Any, name: str, now: float) -> list[dict[str, Any]]:
+    return pulse_store.pending_external_actions(_action_owner(pulse_store, now, name), now)
+
+
+def claim_action(pulse_store: Any, name: str, card_id: int, ref: str, now: float) -> bool:
+    _action_card(card_id, ref)
+    owner = _action_owner(pulse_store, now, name)
+    return bool(pulse_store.take_external_action(card_id, owner, ref, "queued", "claimed", now))
+
+
+def finish_action(pulse_store: Any, name: str, card_id: int, ref: str, state: str, now: float) -> bool:
+    _action_card(card_id, ref)
+    if state not in {"succeeded", "failed", "unknown"}:
+        raise BrainError("invalid", "state")
+    return bool(pulse_store.finish_external_action(card_id, valid_name(name), ref, state, now))
+
+
+def recover_actions(pulse_store: Any, name: str, now: float) -> None:
+    pulse_store.recover_external_actions(_action_owner(pulse_store, now, name), now)
+
+
+def action_entries(pulse_store: Any, ids: list[int], now: float) -> dict[int, dict[str, str]]:
+    active = status(pulse_store, now)
+    open_states = {"offered", "queued"}
+    entries = {}
+    for row in pulse_store.external_action_entries(ids):
+        state = row["state"]
+        if state in open_states and (not external(pulse_store) or active["stale"]
+                                     or active["name"] != row["owner"] or row["expires_at"] <= now):
+            state = "unavailable"
+        entries[row["card_id"]] = {"ref": row["ref"], "label": row["label"], "state": state}
+    return entries
+
+
 def close_cards(pulse_store: Any, subject: Any, now: Optional[float] = None) -> int:
     """Marks the cards still up with ``subject`` done by the brain (what they
     were about is over); how many. Nothing is learned from it."""

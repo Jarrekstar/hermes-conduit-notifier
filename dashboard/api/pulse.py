@@ -292,6 +292,16 @@ async def post_pulse_acted(request: Request, response: Response) -> Dict[str, An
         store, body.get("card"), chat=body.get("chat"), new_chat=body.get("new_chat"))}, reads_only=True)
 
 
+@router.post("/pulse/external-action")
+async def post_pulse_external_action(request: Request, response: Response) -> Dict[str, Any]:
+    """Queue the owner's tap on an external brain's card, by card and opaque ref."""
+    response.headers["Cache-Control"] = "no-store"
+    body = await core._read_json_body(request, PULSE_MAX_BODY_BYTES)
+    body = body if isinstance(body, dict) else {}
+    return await _pulse_route("external_action", lambda control, store, home: {"queued": control.external_action(
+        store, body.get("card"), body.get("ref"))}, reads_only=True)
+
+
 @router.get("/pulse/learned")
 async def get_pulse_learned(response: Response) -> Dict[str, Any]:
     """What ratings taught Pulse, newest first, and each kind's loudness."""

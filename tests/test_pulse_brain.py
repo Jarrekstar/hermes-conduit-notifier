@@ -163,6 +163,34 @@ def test_an_external_brains_cards_take_the_users_taps(live):
     assert brain.post_card(live.store, card("assistant:case-3")) != third
 
 
+def test_external_actions_are_bound_to_the_card_and_claimed_once(live, monkeypatch):
+    now = time.time()
+    monkeypatch.setattr(control.time, "time", lambda: now)
+    brain.attach(live.store, "Mr Frog", take_over=True, now=now)
+    first = brain.post_card(live.store, card(), now=now)
+    subject = card()["subject"]
+    assert brain.offer_action(live.store, "Mr Frog", first, subject, "one", "Turn off", now + 600, now)
+    assert not brain.offer_action(live.store, "Mr Frog", first, subject, "two", "Something else", now + 600, now)
+    shown = control.feed(live.store)["cards"][0]["external_action"]
+    assert shown == {"ref": "one", "label": "Turn off", "state": "offered"}
+    assert not control.external_action(live.store, first, "two", now=now)
+    assert control.external_action(live.store, first, "one", now=now)
+    assert not control.external_action(live.store, first, "one", now=now)
+    assert brain.pending_actions(live.store, "Mr Frog", now) == [{"card_id": first, "ref": "one", "subject": subject}]
+    assert brain.claim_action(live.store, "Mr Frog", first, "one", now)
+    assert not brain.claim_action(live.store, "Mr Frog", first, "one", now)
+    brain.recover_actions(live.store, "Mr Frog", now)
+    assert brain.action_entries(live.store, [first], now)[first]["state"] == "unknown"
+    assert not brain.finish_action(live.store, "Mr Frog", first, "one", "succeeded", now)
+
+    second = brain.post_card(live.store, card("assistant:second"), now=now)
+    assert brain.offer_action(live.store, "Mr Frog", second, "assistant:second", "two", "Turn off", now + 600, now)
+    assert control.external_action(live.store, second, "two", now=now)
+    assert control.done(live.store, second, now=now + 1)
+    assert not brain.claim_action(live.store, "Mr Frog", second, "two", now + 1)
+    assert not brain.pending_actions(live.store, "Mr Frog", now + 1)
+
+
 def test_an_external_brain_keeps_pulses_memory(live, monkeypatch):
     with pytest.raises(brain.BrainError) as refused:
         brain.remember(live.store, {"ref": "loop:1", "text": "Call the plumber"})

@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.254.2 (2026-12-12)
+
+### New and improved
+
+- An assistant thinking for Pulse can offer one named action on a card. Your tap goes back to the assistant once, with the original action kept on the host.
+
 ## 0.254.1 (2026-12-12)
 
 ### New and improved

@@ -335,6 +335,16 @@ CREATE TABLE IF NOT EXISTS cards (
     back_acted_at REAL
 );
 CREATE INDEX IF NOT EXISTS cards_created ON cards(created_at);
+CREATE TABLE IF NOT EXISTS external_card_actions (
+    card_id INTEGER PRIMARY KEY,
+    owner TEXT NOT NULL,
+    ref TEXT NOT NULL UNIQUE,
+    label TEXT NOT NULL,
+    expires_at REAL NOT NULL,
+    state TEXT NOT NULL DEFAULT 'offered',
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS external_actions_queue ON external_card_actions(owner, state, updated_at);
 -- What Hermes said in a chat it had just done with a tool (pulse_claims), kept
 -- to judge: "reminder", "event", "job" or "message", its words and when it
 -- said them, its turn (from the user's message to their next, NULL while
@@ -2120,6 +2130,59 @@ class PulseStore:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def offer_external_action(self, card_id: int, owner: str, subject: str, ref: str, label: str,
+                              expires_at: float, now: float) -> bool:
+        with _lock, self._connect() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO external_card_actions (card_id, owner, ref, label, expires_at, updated_at) "
+                "SELECT id, ?, ?, ?, ?, ? FROM cards WHERE id=? AND subject=? AND dismissed_at IS NULL "
+                "AND put_back_at IS NULL AND rating!='down' AND id NOT IN (SELECT card_id FROM card_done)",
+                (owner, ref, label, expires_at, now, card_id, subject),
+            )
+            row = conn.execute("SELECT owner, ref FROM external_card_actions WHERE card_id=?", (card_id,)).fetchone()
+            return bool(row and row["owner"] == owner and row["ref"] == ref)
+
+    def external_action_entries(self, ids: list[int]) -> list[dict]:
+        if not ids:
+            return []
+        with self._connect() as conn:
+            return [dict(row) for row in conn.execute(
+                f"SELECT * FROM external_card_actions WHERE card_id IN ({','.join('?' * len(ids))})", ids,
+            )]
+
+    def pending_external_actions(self, owner: str, now: float) -> list[dict]:
+        with self._connect() as conn:
+            return [dict(row) for row in conn.execute(
+                "SELECT a.card_id, a.ref, c.subject FROM external_card_actions a JOIN cards c ON c.id=a.card_id "
+                "WHERE a.owner=? AND a.state='queued' AND a.expires_at>? AND c.dismissed_at IS NULL "
+                "AND c.put_back_at IS NULL AND c.rating!='down' AND c.id NOT IN (SELECT card_id FROM card_done) "
+                "ORDER BY a.updated_at, a.card_id LIMIT 20", (owner, now),
+            )]
+
+    def take_external_action(self, card_id: int, owner: str, ref: str, previous: str,
+                             state: str, now: float) -> bool:
+        """A tap and the brain's claim each transition only while the card is open."""
+        with _lock, self._connect() as conn:
+            return bool(conn.execute(
+                "UPDATE external_card_actions SET state=?, updated_at=? WHERE card_id=? AND owner=? AND ref=? "
+                "AND state=? AND expires_at>? AND card_id IN (SELECT id FROM cards WHERE id=? "
+                "AND dismissed_at IS NULL AND put_back_at IS NULL AND rating!='down') "
+                "AND card_id NOT IN (SELECT card_id FROM card_done)",
+                (state, now, card_id, owner, ref, previous, now, card_id),
+            ).rowcount)
+
+    def finish_external_action(self, card_id: int, owner: str, ref: str, state: str, now: float) -> bool:
+        with _lock, self._connect() as conn:
+            return bool(conn.execute(
+                "UPDATE external_card_actions SET state=?, updated_at=? WHERE card_id=? AND owner=? AND ref=? "
+                "AND state='claimed'", (state, now, card_id, owner, ref),
+            ).rowcount)
+
+    def recover_external_actions(self, owner: str, now: float) -> None:
+        with _lock, self._connect() as conn:
+            conn.execute("UPDATE external_card_actions SET state='unknown', updated_at=? "
+                         "WHERE owner=? AND state='claimed'", (now, owner))
+
     def touched_cards(self, limit: int) -> list[dict]:
         """The cards made or last updated most recently (pulse_picks), newest
         first, but those held for a moment."""
@@ -2524,6 +2587,7 @@ class PulseStore:
             dropped = conn.execute(f"DELETE FROM cards WHERE id IN ({marks})", tuple(ids)).rowcount
             conn.execute(f"DELETE FROM card_done WHERE card_id IN ({marks})", tuple(ids))
             conn.execute(f"DELETE FROM card_acts WHERE card_id IN ({marks})", tuple(ids))
+            conn.execute(f"DELETE FROM external_card_actions WHERE card_id IN ({marks})", tuple(ids))
             return dropped
 
     def prune_cards(self, keep: int, held_before: float = 0.0) -> int:
@@ -2538,6 +2602,7 @@ class PulseStore:
                 (held_before, keep)).rowcount
             conn.execute("DELETE FROM card_done WHERE card_id NOT IN (SELECT id FROM cards)")
             conn.execute("DELETE FROM card_acts WHERE card_id NOT IN (SELECT id FROM cards)")
+            conn.execute("DELETE FROM external_card_actions WHERE card_id NOT IN (SELECT id FROM cards)")
             return dropped
 
     def rate_card(self, card: dict, *, rating: str, reason: str, now: float) -> bool:

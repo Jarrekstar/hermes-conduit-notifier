@@ -603,6 +603,7 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
     elsewhere = _do_it_elsewhere(home, cards, chat, workers, now)
     # Where Do it last got a card of the same kind done: the app offers it first.
     likes = _do_it_likes(pulse_store, home, cards, chat, workers, now)
+    external_actions = pulse_brain.action_entries(pulse_store, [card["id"] for card in cards], now)
     entries = []
     for card in cards:
         entry = pulse_learning.card_entry(card, marks.get(card["id"]), acts.get(card["id"]))
@@ -619,6 +620,8 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
         if suggested:
             # An external brain's smart Not now time: {"at", "label"} (pulse_brain.snooze).
             entry["snooze"] = suggested
+        if card["id"] in external_actions:
+            entry["external_action"] = external_actions[card["id"]]
         proposal = pulse_store.proposal(card.get("proposal")) if card["kind"] == pulse_proposals.PROPOSAL else None
         if proposal is not None:
             entry["proposal"] = pulse_proposals.entry(proposal, Path(home) if home is not None else Path("."), now)
@@ -774,6 +777,13 @@ def acted(pulse_store: Any, card_id: Any, now: Optional[float] = None, chat: Any
     the card's own chat (issue 3827), which the check finds by its subject."""
     return _learning(lambda: pulse_followup.act(pulse_store, card_id, now=time.time() if now is None else now,
                                                 chat=pulse_followup.act_chat(chat), new_chat=new_chat is True))
+
+
+def external_action(pulse_store: Any, card_id: Any, ref: Any, now: Optional[float] = None) -> bool:
+    try:
+        return pulse_brain.queue_action(pulse_store, card_id, ref, time.time() if now is None else now)
+    except pulse_brain.BrainError as exc:
+        raise Refused(exc.code, **({"field": exc.field} if exc.field else {})) from None
 
 
 def learned(pulse_store: Any, home: Optional[Path] = None, now: Optional[float] = None) -> dict[str, Any]:

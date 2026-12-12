@@ -46,9 +46,14 @@ def handset(live, monkeypatch):
     def share(events=None, **sharing):
         """A sync: ``events`` the events it sends (a diff), else the usual full set."""
         # No Focus: one that holds calls holds Pulse's pushes too (pulse_hours.busy).
-        batch = _batch(f"batch-{next(calls)[5:]}", sent_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        now = datetime.now(timezone.utc)
+        snapshot = {"full": False, "upsert": events, "delete": []} if events else {
+            "full": True, "from": (now - timedelta(days=7)).isoformat(),
+            "to": (now + timedelta(days=7)).isoformat(), "upsert": [], "delete": [],
+        }
+        batch = _batch(f"batch-{next(calls)[5:]}", sent_at=now.isoformat(timespec="seconds"),
                        sharing=_sharing(**{"focus": False, **sharing}),
-                       **({"events": {"full": False, "upsert": events, "delete": []}} if events else {}))
+                       events=snapshot)
         phone_store.ingest(device.seal(batch))
 
     def waiting():

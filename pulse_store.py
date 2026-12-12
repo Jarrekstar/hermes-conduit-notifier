@@ -2103,6 +2103,23 @@ class PulseStore:
             row = conn.execute("SELECT * FROM cards WHERE id=?", (card_id,)).fetchone()
         return dict(row) if row else None
 
+    def card_for_subject(self, subject: str) -> Optional[dict]:
+        """Latest card for a brain's stable item, including one the user marked done."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM cards WHERE subject=? ORDER BY id DESC LIMIT 1", (subject,)).fetchone()
+        return dict(row) if row else None
+
+    def card_states(self, ids: list[int]) -> list[dict]:
+        """Current card and Done state, including cards off the screen."""
+        if not ids:
+            return []
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT c.*, d.done_at, d.done_by FROM cards c LEFT JOIN card_done d ON d.card_id=c.id "
+                f"WHERE c.id IN ({','.join('?' * len(ids))})", tuple(ids),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def touched_cards(self, limit: int) -> list[dict]:
         """The cards made or last updated most recently (pulse_picks), newest
         first, but those held for a moment."""

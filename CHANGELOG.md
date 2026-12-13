@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.254.3 (2026-12-13)
+
+### Fixes
+
+- A Maps search "near me" from the host no longer uses a position older than 2 hours or rougher than 5 km, which could list shops in another city. The assistant now asks where you are instead, and every answer says how old and how precise the position was.
+
 ## 0.254.2 (2026-12-12)
 
 ### New and improved

@@ -453,6 +453,7 @@ def test_without_a_phone_me_is_the_hosts_last_fix_at_its_detail(tmp_path, home, 
     apple.answers["search"] = {"results": [BOOTS]}
     answer = _call({"action": "travel_times", "to": "Boots Oxford St", "arrive_by": "2026-10-13T08:00"})
     assert answer["ok"] and answer["from_position"].startswith("around Shoreditch, London")
+    assert "as_of" in answer["position"]
     result = answer["results"][0]
     assert result["duration"] == "about 25 min" and result["traffic_delay"] == "about 5 min"
     assert result["leave_by"] == "2026-10-13T07:35+01:00"
@@ -781,3 +782,17 @@ def test_a_malformed_maps_target_is_refused_and_dropped_from_disk(home):
     waiting = present.exchange({"installation_id": "phone-installation-1"})["prompts"]
     assert waiting[0]["id"] == prompt["id"] and "maps" not in waiting[0]
     assert present.has_feature("maps-navigate") is False, "the exchange without features replaced the old one"
+
+
+def test_host_me_is_refused_when_old_or_rough_and_says_its_age_and_accuracy():
+    # mr-frog incident 2026-12-13: a search around an old, rough fix found shops 200 km away.
+    now = 1_800_000_000
+    def view(**fix):
+        return {"sharing": {"background": True},
+                "fix": {"lat": 47.4, "lon": 18.9, "at": now - 60, "accuracy_m": 30, **fix}}
+    assert maps._host_me(view(at=now - 3 * 3600), now) is None
+    assert maps._host_me(view(accuracy_m=8000), now) is None
+    fresh = maps._host_me(view(), now)
+    assert fresh is not None and maps._position(fresh) == {"as_of": fresh["as_of"], "accuracy_m": 30}
+    rough = maps._host_me(view(at=now - 3600, accuracy_m=1500), now)
+    assert rough is not None and "old or rough" in maps._position(rough)["note"]

@@ -66,6 +66,13 @@ two hours ago you were at Home" is fine. Without it, a fix is where they
 were when they last wrote. Say how old it is when it matters, and never
 present a guess as their current location.
 
+Before a "nearest X" answer or a place search around them, say how old and
+how precise their position is (a Maps answer's `position`). From an old or
+rough fix (over half an hour, or worse than about 1 km), ask where they are
+or search near the street or town they name; a result far from where they
+said they are is the wrong one. The host refuses a search around a fix older
+than 2 hours or rougher than 5 km.
+
 When sharing is paused or off, the tool says so: don't guess, ask them.
 
 ## Private places

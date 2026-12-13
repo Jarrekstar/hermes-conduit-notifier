@@ -62,6 +62,12 @@ DETOUR = 1.3
 # Typical door-to-door speeds for a labelled guess, km/h.
 GUESS_KMH = {"driving": 40.0, "walking": 4.5, "cycling": 15.0, "transit": 25.0}
 
+# "me" on the host: older or rougher than this isn't looked up from; past FRESH/ROUGH the answer warns.
+ME_MAX_AGE_S = 2 * 3600
+ME_MAX_ACCURACY_M = 5000.0
+ME_FRESH_S = 1800
+ME_ROUGH_M = 1000.0
+
 ME_WORDS = frozenset({"me", "here", "my location", "current location", "where i am"})
 _LAT_LON = re.compile(r"^\s*(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*\Z")
 _PLACE_ID = re.compile(r"^[A-Za-z0-9._:-]{4,200}\Z")
@@ -291,7 +297,9 @@ def _ask_host(store: LocationStore, view: dict[str, Any] | None, request: dict[s
         me = _host_me(view, store.clock())
         if me is None:
             return {"ok": False, "error": "stale",
-                    "note": "This host has no recent enough position for the user to look up from."}
+                    "note": "This host has no recent or precise enough position for the user to look up from "
+                            "(older than 2 hours or rougher than 5 km). Ask where they are, or look up near a "
+                            "town or street they name."}
     zone = location_tool._zone(((view or {}).get("sharing") or {}).get("time_zone"))
     try:
         result = maps_host.Engine(get_hermes_home(), zone=zone).answer(request, me)
@@ -303,6 +311,7 @@ def _ask_host(store: LocationStore, view: dict[str, Any] | None, request: dict[s
     answer["source"] = "Apple Maps, from this Hermes host"
     if me is not None:
         answer["from_position"] = f"{me['label']}, as of {me['as_of']}"
+        answer["position"] = _position(me)
     return answer
 
 
@@ -322,15 +331,33 @@ def _host_me(view: dict[str, Any] | None, now: float) -> dict[str, Any] | None:
     if not fix or not _number(fix.get("lat"), -90, 90) or not _number(fix.get("lon"), -180, 180):
         return None
     trusted = TRUSTED_BACKGROUND_S if (view.get("sharing") or {}).get("background") else TRUSTED_TALKING_S
+    # A search around an old or very rough fix answers for somewhere the user isn't (a shop 200 km
+    # away, mr-frog incident 2026-12-13): no lookup from it, the user is asked instead.
+    trusted = min(trusted, ME_MAX_AGE_S)
     at = fix.get("at")
     # A fix from the future (beyond a little clock skew) isn't trusted either.
     if not _number(at, now - trusted, now + 300):
+        return None
+    accuracy = fix.get("accuracy_m")
+    accuracy = float(accuracy) if _number(accuracy, 0, 1e7) else None
+    if accuracy is not None and accuracy > ME_MAX_ACCURACY_M:
         return None
     area = fix.get("area") or {}
     label = ", ".join(dict.fromkeys(area[key] for key in ("name", "locality") if area.get(key)))
     return {"lat": fix["lat"], "lon": fix["lon"], "detail": fix.get("precision") or "area",
             "label": f"around {label}" if label else "the user's last known position",
-            "as_of": location_tool._ago(now - at)}
+            "as_of": location_tool._ago(now - at), "age_s": max(0.0, now - at), "accuracy_m": accuracy}
+
+
+def _position(me: dict[str, Any]) -> dict[str, Any]:
+    """How old and how precise the "me" a lookup used was, for the model to say."""
+    shown: dict[str, Any] = {"as_of": me["as_of"]}
+    if me.get("accuracy_m") is not None:
+        shown["accuracy_m"] = round(me["accuracy_m"])
+    if me["age_s"] > ME_FRESH_S or (me.get("accuracy_m") or 0) > ME_ROUGH_M:
+        shown["note"] = ("This position is old or rough: say so, and confirm where the user is before calling "
+                         "anything near them.")
+    return shown
 
 
 # --- The request ---------------------------------------------------------------------
